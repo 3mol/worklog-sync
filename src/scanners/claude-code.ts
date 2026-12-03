@@ -58,8 +58,28 @@ function formatLocalTime(ts: number): string {
 
 export function normalizeProjectName(projectPath: string): string {
   if (!projectPath) return 'unknown';
-  const base = path.basename(projectPath);
-  return base || projectPath;
+  const normalized = projectPath.replace(/\\/g, '/').replace(/\/+$/, '');
+
+  // Handle Orca worktree paths: .../orca/workspaces/<repo>/<worktree>
+  const orcaMatch = normalized.match(/\/orca\/workspaces\/([^/]+)\/([^/]+)$/);
+  if (orcaMatch) {
+    return `${orcaMatch[1]}/${orcaMatch[2]}`;
+  }
+
+  // Handle Antigravity worktree paths: .../.gemini/antigravity/worktrees/<repo>/<worktree>
+  const agyMatch = normalized.match(/\/worktrees\/([^/]+)\/([^/]+)$/);
+  if (agyMatch) {
+    return `${agyMatch[1]}/${agyMatch[2]}`;
+  }
+
+  // Handle encoded Claude project dir names like -home-user-IdeaProjects-my-repo
+  if (normalized.startsWith('-') && !normalized.includes('/')) {
+    const parts = normalized.split('-').filter(Boolean);
+    return parts.slice(-2).join('-') || normalized;
+  }
+
+  const base = path.basename(normalized);
+  return base || normalized;
 }
 
 export function isNoisePrompt(text: string): boolean {

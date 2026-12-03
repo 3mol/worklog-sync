@@ -34,6 +34,56 @@ function parseProjectFromSessionRecord(recordJson: string): SessionMeta {
   }
 }
 
+function parseOrcaUserPayload(payloadJson: string): {
+  timestamp: number | null;
+  text: string;
+} {
+  try {
+    const parsed = JSON.parse(payloadJson) as {
+      observedAt?: unknown;
+      body?: {
+        kind?: unknown;
+        role?: unknown;
+        blocks?: Array<{ type?: unknown; text?: unknown }>;
+        text?: unknown;
+      };
+    };
+
+    const ts =
+      typeof parsed.observedAt === 'number' && Number.isFinite(parsed.observedAt)
+        ? Math.round(parsed.observedAt)
+        : null;
+
+    let text = '';
+    if (Array.isArray(parsed.body?.blocks)) {
+      text = parsed.body.blocks
+        .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
+        .map((b) => (b.text as string).trim())
+        .join('\n')
+        .trim();
+    } else if (typeof parsed.body?.text === 'string') {
+      text = parsed.body.text.trim();
+    }
+
+    return { timestamp: ts, text };
+  } catch {
+    return { timestamp: null, text: '' };
+  }
+}
+
+function parseFlexibleTimestamp(val: unknown): number | null {
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    // Heuristic: if seconds (10 digits), convert to ms
+    return val < 1e12 ? Math.round(val * 1000) : Math.round(val);
+  }
+  if (typeof val === 'string' && val.trim()) {
+    const iso = val.includes('T') ? val : val.replace(' ', 'T');
+    const parsed = Date.parse(iso);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
 export class OrcaScanner implements AgentScanner {
   readonly name = 'orca';
 
@@ -61,31 +111,28 @@ export class OrcaScanner implements AgentScanner {
 
       const journalRows = db
         .prepare(
-          `SELECT session_id, prompt, turn_completed_at
+          `SELECT session_id, payload_json
            FROM journal_items
-           WHERE prompt IS NOT NULL AND prompt != '' AND turn_completed_at > ?
-           ORDER BY turn_completed_at ASC`,
+           WHERE kind = 'message' AND message_role = 'user' AND payload_json IS NOT NULL`,
         )
-        .all(sinceTimestamp) as Array<{
+        .all() as Array<{
         session_id: string;
-        prompt: string;
-        turn_completed_at: number;
+        payload_json: string;
       }>;
 
       const activities: RawActivity[] = [];
       for (const row of journalRows) {
-        const prompt = typeof row.prompt === 'string' ? row.prompt.trim() : '';
-        if (isNoisePrompt(prompt)) continue;
+        const { timestamp, text } = parseOrcaUserPayload(row.payload_json);
+        if (!timestamp || timestamp <= sinceTimestamp) continue;
+        if (isNoisePrompt(text)) continue;
 
         const meta = sessionMap.get(row.session_id);
-        const ts = Math.round(row.turn_completed_at);
-
         activities.push({
           source: meta ? `orca/${meta.provider}` : 'orca',
           sessionId: row.session_id,
           project: meta?.project ?? 'orca',
-          timestamp: ts,
-          userPrompt: sanitizePrompt(prompt),
+          timestamp,
+          userPrompt: sanitizePrompt(text),
         });
       }
 
@@ -109,24 +156,30 @@ export class OrcaScanner implements AgentScanner {
         .prepare(
           `SELECT id, objective, created_at
            FROM runs
-           WHERE objective IS NOT NULL AND objective != '' AND created_at > ?
-           ORDER BY created_at ASC`,
+           WHERE objective IS NOT NULL AND objective != ''`,
         )
-        .all(sinceTimestamp) as Array<{
+        .all() as Array<{
         id: string;
-        objective: string;
-        created_at: number;
+        objective: unknown;
+        created_at: unknown;
       }>;
 
-      return rows
-        .filter((r) => !isNoisePrompt(r.objective.trim()))
-        .map((r) => ({
+      const activities: RawActivity[] = [];
+      for (const r of rows) {
+        const objective = typeof r.objective === 'string' ? r.objective.trim() : '';
+        if (isNoisePrompt(objective)) continue;
+        const ts = parseFlexibleTimestamp(r.created_at);
+        if (!ts || ts <= sinceTimestamp) continue;
+
+        activities.push({
           source: 'orca/orchestration',
           sessionId: r.id,
           project: 'orca-orchestration',
-          timestamp: Math.round(r.created_at),
-          userPrompt: sanitizePrompt(r.objective),
-        }));
+          timestamp: ts,
+          userPrompt: sanitizePrompt(objective),
+        });
+      }
+      return activities;
     } catch (err) {
       console.warn('[orca-scanner] 读取 orchestration.db 失败:', err);
       return [];

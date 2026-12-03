@@ -111,18 +111,25 @@ export async function summarizeBlocks(
   }
 
   const totalRaw = blocks.reduce((acc, b) => acc + b.prompts.length, 0);
-  const items: NewTimelineItem[] = parsed.data.items.map((item, idx) => ({
-    date: item.date,
-    startTime: item.startTime,
-    endTime: item.endTime,
-    project: item.project,
-    title: item.title,
-    summary: item.summary,
-    category: item.category,
-    source: blocks[idx]?.source ?? 'claude-code',
-    selected: item.meaningful,
-    rawCount: blocks[idx]?.prompts.length ?? Math.max(1, Math.round(totalRaw / parsed.data.items.length)),
-  }));
+  const isBlankOrNa = (v: string) => !v || /^(n\/?a|unknown|none|null|-+)$/i.test(v.trim());
+
+  const items: NewTimelineItem[] = parsed.data.items.map((item, idx) => {
+    const fallbackBlock = blocks[idx] ?? blocks[0];
+    return {
+      date: isBlankOrNa(item.date) ? fallbackBlock.date : item.date,
+      startTime: isBlankOrNa(item.startTime) ? fallbackBlock.startTime : item.startTime,
+      endTime: isBlankOrNa(item.endTime) ? fallbackBlock.endTime : item.endTime,
+      project: isBlankOrNa(item.project) ? fallbackBlock.project : item.project,
+      title: item.title,
+      summary: item.summary,
+      category: item.category,
+      source: fallbackBlock.source ?? 'claude-code',
+      selected: item.meaningful,
+      rawCount:
+        blocks[idx]?.prompts.length ??
+        Math.max(1, Math.round(totalRaw / parsed.data.items.length)),
+    };
+  });
 
   return { items, usedLlm: true };
 }
