@@ -45,6 +45,12 @@ app.get('/api/timeline', (c) => {
   return c.json({ items });
 });
 
+app.get('/api/raw', (c) => {
+  const date = c.req.query('date') || undefined;
+  const items = db.listRawActivities(date);
+  return c.json({ items });
+});
+
 app.post('/api/scan', async (c) => {
   try {
     const body = (await c.req.json().catch(() => ({}))) as {

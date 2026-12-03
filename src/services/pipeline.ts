@@ -2,7 +2,7 @@ import { config } from '../config.js';
 import { WorklogDatabase, type TimelineItem } from '../db/sqlite.js';
 import { ClaudeCodeScanner } from '../scanners/claude-code.js';
 import { OrcaScanner } from '../scanners/orca.js';
-import type { ActivityBlock, AgentScanner } from '../scanners/types.js';
+import type { ActivityBlock, AgentScanner, RawActivity } from '../scanners/types.js';
 import {
   generateDailyReport,
   summarizeBlocks,
@@ -45,6 +45,7 @@ export async function runScanAndSummarize(
   ];
 
   let totalRawCount = 0;
+  const allActivities: RawActivity[] = [];
   const allBlocks: ActivityBlock[] = [];
   const pendingCursors: Array<{ key: string; ts: number }> = [];
 
@@ -61,6 +62,7 @@ export async function runScanAndSummarize(
 
     const scanResult = await scanner.scan(sinceTs);
     totalRawCount += scanResult.activities.length;
+    allActivities.push(...scanResult.activities);
     allBlocks.push(...scanResult.blocks);
 
     if (
@@ -81,6 +83,8 @@ export async function runScanAndSummarize(
       botMessage: '没有发现新的对话记录',
     };
   }
+
+  db.insertRawActivities(allActivities);
 
   allBlocks.sort((a, b) => a.startTs - b.startTs);
 

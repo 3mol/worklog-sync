@@ -47,6 +47,25 @@ export interface UpdateTimelinePatch {
   status?: TimelineStatus;
 }
 
+export interface RawActivityRecord {
+  id: number;
+  source: string;
+  sessionId: string;
+  project: string;
+  timestamp: number;
+  date: string;
+  time: string;
+  userPrompt: string;
+}
+
+export interface NewRawActivityRecord {
+  source: string;
+  sessionId: string;
+  project: string;
+  timestamp: number;
+  userPrompt: string;
+}
+
 interface TimelineRow {
   id: number;
   date: string;
@@ -121,6 +140,22 @@ export class WorklogDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_timeline_date ON timeline_items(date);
       CREATE INDEX IF NOT EXISTS idx_timeline_status ON timeline_items(status);
+
+      CREATE TABLE IF NOT EXISTS raw_activities (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        project TEXT NOT NULL,
+        timestamp INTEGER NOT NULL,
+        date TEXT NOT NULL,
+        time TEXT NOT NULL,
+        user_prompt TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        UNIQUE(source, session_id, timestamp, user_prompt)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_raw_date ON raw_activities(date);
+      CREATE INDEX IF NOT EXISTS idx_raw_ts ON raw_activities(timestamp);
     `);
   }
 
@@ -243,5 +278,62 @@ export class WorklogDatabase {
     for (const rec of records) {
       stmt.run(rec.feishuRecordId, now, rec.id);
     }
+  }
+
+  insertRawActivities(items: NewRawActivityRecord[]): number {
+    if (items.length === 0) return 0;
+    const now = Date.now();
+    const stmt = this.db.prepare(`
+      INSERT OR IGNORE INTO raw_activities (
+        source, session_id, project, timestamp, date, time, user_prompt, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    let inserted = 0;
+    for (const item of items) {
+      const d = new Date(item.timestamp);
+      const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+      const res = stmt.run(
+        item.source,
+        item.sessionId,
+        item.project,
+        item.timestamp,
+        date,
+        time,
+        item.userPrompt,
+        now,
+      );
+      inserted += Number(res.changes);
+    }
+    return inserted;
+  }
+
+  listRawActivities(date?: string): RawActivityRecord[] {
+    const sql = date
+      ? 'SELECT id, source, session_id, project, timestamp, date, time, user_prompt FROM raw_activities WHERE date = ? ORDER BY timestamp DESC LIMIT 500'
+      : 'SELECT id, source, session_id, project, timestamp, date, time, user_prompt FROM raw_activities ORDER BY timestamp DESC LIMIT 300';
+    const stmt = this.db.prepare(sql);
+    const rows = (date ? stmt.all(date) : stmt.all()) as Array<{
+      id: number;
+      source: string;
+      session_id: string;
+      project: string;
+      timestamp: number;
+      date: string;
+      time: string;
+      user_prompt: string;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      source: r.source,
+      sessionId: r.session_id,
+      project: r.project,
+      timestamp: r.timestamp,
+      date: r.date,
+      time: r.time,
+      userPrompt: r.user_prompt,
+    }));
   }
 }

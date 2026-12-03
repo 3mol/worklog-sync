@@ -3,16 +3,20 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Worklog Sync — Agent 工作时间线</title>
+  <title>Worklog Sync — A/B 面工作时间轴</title>
   <style>
     :root {
-      --bg: #0f172a;
-      --card: #1e293b;
-      --border: #334155;
-      --text: #f1f5f9;
+      --bg: #070b14;
+      --bg-elevated: rgba(17, 25, 40, 0.78);
+      --card: rgba(22, 32, 50, 0.82);
+      --card-hover: rgba(30, 43, 68, 0.92);
+      --border: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(148, 163, 184, 0.3);
+      --text: #f8fafc;
       --muted: #94a3b8;
-      --accent: #3b82f6;
-      --accent-hover: #2563eb;
+      --dim: #64748b;
+      --accent: #6366f1;
+      --accent-2: #06b6d4;
       --green: #10b981;
       --amber: #f59e0b;
       --red: #ef4444;
@@ -20,222 +24,442 @@
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      background:
+        radial-gradient(circle at 15% 10%, rgba(99, 102, 241, 0.16), transparent 38%),
+        radial-gradient(circle at 85% 20%, rgba(6, 182, 212, 0.12), transparent 36%),
+        var(--bg);
       color: var(--text);
-      line-height: 1.5;
+      line-height: 1.55;
+      min-height: 100vh;
     }
     .container {
-      max-width: 960px;
+      max-width: 1020px;
       margin: 0 auto;
-      padding: 24px 16px 64px;
+      padding: 28px 20px 100px;
     }
+
+    /* Header & A/B Switcher */
     header {
       display: flex;
       flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
-      gap: 12px;
-      margin-bottom: 20px;
-      padding-bottom: 16px;
+      gap: 16px;
+      margin-bottom: 22px;
+      padding-bottom: 18px;
       border-bottom: 1px solid var(--border);
     }
-    h1 { font-size: 20px; margin: 0; }
-    .badges { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+    .brand {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    h1 {
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin: 0;
+      background: linear-gradient(135deg, #f8fafc 0%, #94a3b8 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .badges { display: flex; gap: 8px; flex-wrap: wrap; }
     .badge {
-      font-size: 12px;
-      padding: 2px 8px;
+      font-size: 11px;
+      padding: 2px 9px;
       border-radius: 999px;
-      background: #334155;
+      background: rgba(51, 65, 85, 0.6);
+      border: 1px solid var(--border);
       color: var(--muted);
     }
-    .badge.ok { background: rgba(16, 185, 129, 0.18); color: #34d399; }
+    .badge.ok {
+      background: rgba(16, 185, 129, 0.14);
+      border-color: rgba(16, 185, 129, 0.35);
+      color: #34d399;
+    }
+
+    .ab-switch {
+      display: inline-flex;
+      padding: 4px;
+      border-radius: 12px;
+      background: rgba(15, 23, 42, 0.9);
+      border: 1px solid var(--border-strong);
+      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.4);
+    }
+    .ab-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 8px 16px;
+      border-radius: 9px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .ab-btn.active {
+      background: linear-gradient(135deg, var(--accent), #4f46e5);
+      color: #fff;
+      box-shadow: 0 4px 14px rgba(99, 102, 241, 0.4);
+    }
+
+    /* Toolbar */
     .toolbar {
       display: flex;
       flex-wrap: wrap;
       gap: 10px;
       align-items: center;
-      margin-bottom: 20px;
+      margin-bottom: 24px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(12px);
     }
-    input[type="date"], input[type="text"], textarea, select {
-      background: #0f172a;
+    input[type="date"], input[type="text"], textarea {
+      background: rgba(7, 11, 20, 0.75);
       border: 1px solid var(--border);
       color: var(--text);
-      border-radius: 6px;
+      border-radius: 8px;
       padding: 7px 10px;
-      font-size: 14px;
+      font-size: 13px;
+      font-family: inherit;
+      transition: border-color 0.15s;
     }
-    button {
-      border: none;
-      border-radius: 6px;
-      padding: 8px 14px;
+    input:focus, textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+    button.btn {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 13px;
       font-size: 13px;
       font-weight: 500;
       cursor: pointer;
-      background: #334155;
+      background: rgba(30, 41, 59, 0.85);
       color: var(--text);
-      transition: opacity 0.15s, background 0.15s;
+      transition: all 0.15s;
     }
-    button:hover { opacity: 0.9; }
-    button:disabled { opacity: 0.45; cursor: not-allowed; }
-    button.primary { background: var(--accent); }
-    button.primary:hover { background: var(--accent-hover); }
-    button.success { background: var(--green); color: #042f2e; font-weight: 600; }
-    button.danger { background: transparent; color: var(--red); border: 1px solid rgba(239,68,68,0.4); }
-    .timeline { display: flex; flex-direction: column; gap: 12px; }
-    .card {
+    button.btn:hover { background: rgba(51, 65, 85, 0.9); border-color: var(--border-strong); }
+    button.btn.primary {
+      background: linear-gradient(135deg, var(--accent), #4f46e5);
+      border-color: transparent;
+    }
+    button.btn.success {
+      background: linear-gradient(135deg, #10b981, #059669);
+      border-color: transparent;
+      color: #022c22;
+      font-weight: 600;
+    }
+    button.btn.danger {
+      background: transparent;
+      color: #f87171;
+      border-color: rgba(239, 68, 68, 0.3);
+      padding: 4px 10px;
+      font-size: 12px;
+    }
+
+    /* Date Group Header */
+    .day-group { margin-bottom: 32px; }
+    .day-header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 16px;
+      position: sticky;
+      top: 10px;
+      z-index: 5;
+      padding: 6px 12px;
+      border-radius: 999px;
+      width: fit-content;
+      background: rgba(15, 23, 42, 0.9);
+      border: 1px solid var(--border-strong);
+      backdrop-filter: blur(10px);
+    }
+    .day-date { font-size: 13px; font-weight: 700; color: var(--text); }
+    .day-meta { font-size: 12px; color: var(--muted); }
+
+    /* B-Side: Vertical Timeline */
+    .tl-list {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .tl-row {
+      display: grid;
+      grid-template-columns: 96px 28px 1fr;
+      align-items: stretch;
+      gap: 6px;
+    }
+    .tl-time {
+      text-align: right;
+      padding-top: 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .tl-time strong {
+      display: block;
+      font-size: 14px;
+      color: var(--text);
+      font-weight: 600;
+    }
+    .tl-rail {
+      position: relative;
+      display: flex;
+      justify-content: center;
+    }
+    .tl-rail::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: -16px;
+      width: 2px;
+      background: linear-gradient(to bottom, rgba(99, 102, 241, 0.5), rgba(6, 182, 212, 0.2));
+    }
+    .tl-row:last-child .tl-rail::before {
+      bottom: 16px;
+    }
+    .tl-dot {
+      position: relative;
+      z-index: 2;
+      margin-top: 18px;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: var(--accent);
+      border: 2px solid #0f172a;
+      box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.22);
+    }
+    .tl-row.reported .tl-dot {
+      background: var(--green);
+      box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.22);
+    }
+    .tl-card {
       background: var(--card);
       border: 1px solid var(--border);
-      border-radius: 10px;
+      border-radius: 14px;
       padding: 14px 16px;
-      display: grid;
-      grid-template-columns: 24px 1fr;
-      gap: 12px;
+      backdrop-filter: blur(10px);
+      transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
     }
-    .card.reported { opacity: 0.65; border-color: rgba(16, 185, 129, 0.35); }
-    .card-head {
+    .tl-card:hover {
+      background: var(--card-hover);
+      border-color: var(--border-strong);
+    }
+    .tl-row.selected .tl-card {
+      border-color: rgba(99, 102, 241, 0.55);
+      box-shadow: 0 6px 24px rgba(99, 102, 241, 0.12);
+    }
+    .tl-row.reported .tl-card {
+      opacity: 0.72;
+      border-color: rgba(16, 185, 129, 0.3);
+    }
+    .tl-card-top {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       gap: 8px;
-      margin-bottom: 8px;
+      margin-bottom: 10px;
+    }
+    .tl-check {
+      width: 16px;
+      height: 16px;
+      accent-color: var(--accent);
+      cursor: pointer;
     }
     .pill {
-      font-size: 12px;
-      padding: 2px 8px;
-      border-radius: 6px;
-      background: rgba(59, 130, 246, 0.18);
-      color: #93c5fd;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: rgba(99, 102, 241, 0.16);
+      color: #a5b4fc;
+      border: 1px solid rgba(99, 102, 241, 0.25);
     }
-    .pill.status-reported { background: rgba(16, 185, 129, 0.2); color: #34d399; }
-    .pill.status-draft { background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
-    .field-row {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
+    .pill.cat {
+      background: rgba(6, 182, 212, 0.14);
+      color: #67e8f9;
+      border-color: rgba(6, 182, 212, 0.25);
     }
-    .field-row input.title-input { font-weight: 600; font-size: 15px; width: 100%; }
-    .field-row textarea { width: 100%; min-height: 58px; resize: vertical; }
-    .card-actions {
+    .pill.status-reported {
+      background: rgba(16, 185, 129, 0.16);
+      color: #34d399;
+      border-color: rgba(16, 185, 129, 0.3);
+    }
+    .pill.status-draft {
+      background: rgba(245, 158, 11, 0.16);
+      color: #fbbf24;
+      border-color: rgba(245, 158, 11, 0.3);
+    }
+    .proj-input {
+      padding: 2px 8px !important;
+      font-size: 12px !important;
+      font-weight: 600;
+      width: 150px;
+      border-radius: 999px !important;
+    }
+    .title-input {
+      width: 100%;
+      font-size: 15px !important;
+      font-weight: 600;
+      margin-bottom: 8px;
+    }
+    .summary-input {
+      width: 100%;
+      min-height: 54px;
+      resize: vertical;
+      color: #cbd5e1 !important;
+    }
+    .tl-card-foot {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      margin-top: 10px;
+      margin-top: 8px;
+      font-size: 12px;
+      color: var(--dim);
+    }
+
+    /* A-Side: Raw Session Stream */
+    .raw-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .raw-item {
+      background: rgba(15, 23, 42, 0.78);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent-2);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .raw-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
       font-size: 12px;
       color: var(--muted);
     }
+    .raw-time {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #67e8f9;
+      font-weight: 600;
+    }
+    .raw-prompt {
+      margin: 0;
+      font-size: 13.5px;
+      color: #e2e8f0;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    /* Floating Bottom Action Bar */
+    .bottom-bar {
+      position: fixed;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 16px;
+      border-radius: 14px;
+      background: rgba(15, 23, 42, 0.92);
+      border: 1px solid var(--border-strong);
+      backdrop-filter: blur(14px);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+    }
+    .bottom-bar.hidden { display: none; }
+    .bottom-count { font-size: 13px; color: var(--muted); }
+    .bottom-count strong { color: var(--text); }
+
     .empty {
       text-align: center;
-      padding: 48px 16px;
+      padding: 56px 20px;
       color: var(--muted);
-      border: 1px dashed var(--border);
-      border-radius: 10px;
+      border: 1px dashed var(--border-strong);
+      border-radius: 14px;
+      background: rgba(15, 23, 42, 0.45);
     }
     #toast {
       position: fixed;
-      bottom: 20px;
+      top: 20px;
       right: 20px;
-      background: #0f172a;
-      border: 1px solid var(--border);
+      z-index: 30;
+      background: rgba(15, 23, 42, 0.95);
+      border: 1px solid var(--border-strong);
       padding: 10px 16px;
-      border-radius: 8px;
+      border-radius: 10px;
       display: none;
       max-width: 380px;
-      box-shadow: 0 10px 30px rgba(0,0,0,0.4);
+      font-size: 13px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+    }
+
+    @media (max-width: 680px) {
+      .tl-row { grid-template-columns: 1fr; gap: 4px; }
+      .tl-time { text-align: left; padding-top: 0; }
+      .tl-rail { display: none; }
     }
   </style>
 </head>
 <body>
   <div class="container">
     <header>
-      <div>
-        <h1>Worklog Sync · Agent 工作时间线</h1>
+      <div class="brand">
+        <h1>Worklog Sync · Agent 工作时间轴</h1>
         <div class="badges" id="status-badges"></div>
       </div>
-      <div style="display:flex; gap:8px; flex-wrap:wrap;">
-        <button onclick="scanLogs(false)">增量扫描</button>
-        <button onclick="scanLogs(true)">回溯近 7 天扫描</button>
+
+      <div class="ab-switch" role="tablist">
+        <button class="ab-btn active" id="tab-b" onclick="switchSide('B')">✨ B面 · 智能时间轴</button>
+        <button class="ab-btn" id="tab-a" onclick="switchSide('A')">🧾 A面 · 原始会话流</button>
       </div>
     </header>
 
     <div class="toolbar">
-      <label style="font-size:13px; color:var(--muted);">日期筛选：</label>
-      <input type="date" id="date-filter" onchange="loadTimeline()" />
-      <button onclick="clearDateFilter()">全部</button>
+      <label style="font-size:13px; color:var(--muted);">日期：</label>
+      <input type="date" id="date-filter" onchange="refreshActiveView()" />
+      <button class="btn" onclick="clearDateFilter()">全部</button>
+      <input type="text" id="keyword-filter" placeholder="搜索项目或内容..." oninput="renderActiveView()" style="min-width:180px;" />
       <div style="flex:1;"></div>
-      <button onclick="sendDailyReport()">生成今日日报并推送</button>
-      <button onclick="notifyBot()">发送待确认提醒</button>
-      <button class="success" onclick="reportSelected()">上报选中项到飞书多维表格</button>
+      <button class="btn" onclick="scanLogs(false)">增量扫描</button>
+      <button class="btn primary" onclick="scanLogs(true)">回溯近 7 天</button>
+      <button class="btn" onclick="sendDailyReport()">生成今日日报并推送</button>
     </div>
 
-    <div id="timeline-list" class="timeline"></div>
+    <div id="view-b"></div>
+    <div id="view-a" style="display:none;"></div>
+  </div>
+
+  <div class="bottom-bar" id="bottom-bar">
+    <span class="bottom-count">已选 <strong id="selected-count">0</strong> 项待上报</span>
+    <button class="btn" onclick="notifyBot()">发送待确认提醒</button>
+    <button class="btn success" onclick="reportSelected()">上报选中项到飞书多维表格</button>
   </div>
 
   <div id="toast"></div>
 
   <script>
+    let activeSide = 'B';
+    let timelineItems = [];
+    let rawItems = [];
+
     function showToast(msg, isError = false) {
       const el = document.getElementById('toast');
       el.textContent = msg;
       el.style.borderColor = isError ? '#ef4444' : '#10b981';
       el.style.display = 'block';
       setTimeout(() => { el.style.display = 'none'; }, 3500);
-    }
-
-    async function loadHealth() {
-      const res = await fetch('/api/health');
-      const data = await res.json();
-      const badges = [
-        { label: data.llmConfigured ? 'LLM: 已配置' : 'LLM: 本地规则兜底', ok: data.llmConfigured },
-        { label: data.botConfigured ? '飞书群机器人: 已配置' : '飞书群机器人: 未配置', ok: data.botConfigured },
-        { label: data.bitableConfigured ? '飞书多维表格: 已配置' : '飞书多维表格: 未配置', ok: data.bitableConfigured },
-      ];
-      document.getElementById('status-badges').innerHTML = badges
-        .map(b => `<span class="badge ${b.ok ? 'ok' : ''}">${b.label}</span>`)
-        .join('');
-    }
-
-    async function loadTimeline() {
-      const date = document.getElementById('date-filter').value;
-      const url = date ? `/api/timeline?date=${encodeURIComponent(date)}` : '/api/timeline';
-      const res = await fetch(url);
-      const { items } = await res.json();
-      const container = document.getElementById('timeline-list');
-
-      if (!items || items.length === 0) {
-        container.innerHTML = `<div class="empty">暂无记录，点击右上角「增量扫描」或「回溯近 7 天扫描」提取 Claude Code 对话时间线。</div>`;
-        return;
-      }
-
-      container.innerHTML = items.map(item => {
-        const isReported = item.status === 'reported';
-        return `
-          <div class="card ${isReported ? 'reported' : ''}" id="card-${item.id}">
-            <div style="padding-top:4px;">
-              <input type="checkbox" ${item.selected ? 'checked' : ''} ${isReported ? 'disabled' : ''}
-                onchange="patchItem(${item.id}, { selected: this.checked })" />
-            </div>
-            <div>
-              <div class="card-head">
-                <span class="pill">${item.date} ${item.startTime}-${item.endTime}</span>
-                <input type="text" value="${escapeHtml(item.project)}" style="width:160px; padding:3px 8px; font-size:12px;"
-                  onchange="patchItem(${item.id}, { project: this.value })" ${isReported ? 'disabled' : ''} />
-                <span class="pill">${escapeHtml(item.category)}</span>
-                <span class="pill status-${item.status}">${isReported ? '已上报' : '待确认'}</span>
-              </div>
-              <div class="field-row">
-                <input type="text" class="title-input" value="${escapeHtml(item.title)}"
-                  onchange="patchItem(${item.id}, { title: this.value })" ${isReported ? 'disabled' : ''} />
-                <textarea onchange="patchItem(${item.id}, { summary: this.value })" ${isReported ? 'disabled' : ''}>${escapeHtml(item.summary)}</textarea>
-              </div>
-              <div class="card-actions">
-                <span>来源: ${escapeHtml(item.source)} · 聚合 ${item.rawCount} 条对话</span>
-                <button class="danger" onclick="deleteItem(${item.id})">删除</button>
-              </div>
-            </div>
-          </div>
-        `;
-      }).join('');
     }
 
     function escapeHtml(str) {
@@ -246,13 +470,186 @@
         .replace(/"/g, '&quot;');
     }
 
+    function getWeekday(dateStr) {
+      const days = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+      const d = new Date(`${dateStr}T00:00:00`);
+      return Number.isNaN(d.getTime()) ? '' : days[d.getDay()];
+    }
+
+    function switchSide(side) {
+      activeSide = side;
+      document.getElementById('tab-b').classList.toggle('active', side === 'B');
+      document.getElementById('tab-a').classList.toggle('active', side === 'A');
+      document.getElementById('view-b').style.display = side === 'B' ? 'block' : 'none';
+      document.getElementById('view-a').style.display = side === 'A' ? 'block' : 'none';
+      document.getElementById('bottom-bar').classList.toggle('hidden', side !== 'B');
+      refreshActiveView();
+    }
+
+    async function loadHealth() {
+      const res = await fetch('/api/health');
+      const data = await res.json();
+      const badges = [
+        { label: data.llmConfigured ? 'LLM: 已连接' : 'LLM: 本地规则兜底', ok: data.llmConfigured },
+        { label: data.botConfigured ? '飞书群机器人: 已配置' : '飞书群机器人: 未配置', ok: data.botConfigured },
+        { label: data.bitableConfigured ? '飞书多维表格: 已配置' : '飞书多维表格: 未配置', ok: data.bitableConfigured },
+      ];
+      document.getElementById('status-badges').innerHTML = badges
+        .map(b => `<span class="badge ${b.ok ? 'ok' : ''}">${b.label}</span>`)
+        .join('');
+    }
+
+    async function refreshActiveView() {
+      const date = document.getElementById('date-filter').value;
+      const q = date ? `?date=${encodeURIComponent(date)}` : '';
+      if (activeSide === 'B') {
+        const res = await fetch(`/api/timeline${q}`);
+        const data = await res.json();
+        timelineItems = data.items || [];
+      } else {
+        const res = await fetch(`/api/raw${q}`);
+        const data = await res.json();
+        rawItems = data.items || [];
+      }
+      renderActiveView();
+    }
+
+    function renderActiveView() {
+      const kw = (document.getElementById('keyword-filter').value || '').trim().toLowerCase();
+      if (activeSide === 'B') {
+        renderTimeline(kw);
+      } else {
+        renderRawStream(kw);
+      }
+    }
+
+    function renderTimeline(kw) {
+      const container = document.getElementById('view-b');
+      const filtered = kw
+        ? timelineItems.filter(i =>
+            `${i.project} ${i.title} ${i.summary} ${i.category}`.toLowerCase().includes(kw)
+          )
+        : timelineItems;
+
+      const selectedCount = timelineItems.filter(i => i.selected && i.status === 'draft').length;
+      document.getElementById('selected-count').textContent = String(selectedCount);
+
+      if (filtered.length === 0) {
+        container.innerHTML = `<div class="empty">暂无时间轴节点，点击右上角「增量扫描」或「回溯近 7 天」提取 Claude Code / Orca 对话。</div>`;
+        return;
+      }
+
+      const groups = new Map();
+      for (const item of filtered) {
+        if (!groups.has(item.date)) groups.set(item.date, []);
+        groups.get(item.date).push(item);
+      }
+
+      let html = '';
+      for (const [date, items] of groups.entries()) {
+        html += `
+          <section class="day-group">
+            <div class="day-header">
+              <span class="day-date">${date} · ${getWeekday(date)}</span>
+              <span class="day-meta">共 ${items.length} 个工作节点</span>
+            </div>
+            <div class="tl-list">
+              ${items.map(item => {
+                const isReported = item.status === 'reported';
+                return `
+                  <div class="tl-row ${item.status} ${item.selected ? 'selected' : ''}" id="row-${item.id}">
+                    <div class="tl-time">
+                      <strong>${item.startTime}</strong>
+                      <span>至 ${item.endTime}</span>
+                    </div>
+                    <div class="tl-rail"><div class="tl-dot"></div></div>
+                    <div class="tl-card">
+                      <div class="tl-card-top">
+                        <input type="checkbox" class="tl-check" ${item.selected ? 'checked' : ''} ${isReported ? 'disabled' : ''}
+                          onchange="toggleSelect(${item.id}, this.checked)" />
+                        <input type="text" class="proj-input" value="${escapeHtml(item.project)}"
+                          onchange="patchItem(${item.id}, { project: this.value })" ${isReported ? 'disabled' : ''} />
+                        <span class="pill cat">${escapeHtml(item.category)}</span>
+                        <span class="pill status-${item.status}">${isReported ? '✅ 已上报' : '📝 待确认'}</span>
+                      </div>
+                      <input type="text" class="title-input" value="${escapeHtml(item.title)}"
+                        onchange="patchItem(${item.id}, { title: this.value })" ${isReported ? 'disabled' : ''} />
+                      <textarea class="summary-input" onchange="patchItem(${item.id}, { summary: this.value })" ${isReported ? 'disabled' : ''}>${escapeHtml(item.summary)}</textarea>
+                      <div class="tl-card-foot">
+                        <span>来源：${escapeHtml(item.source)} · 聚合 ${item.rawCount} 条原始对话</span>
+                        <button class="btn danger" onclick="deleteItem(${item.id})">删除</button>
+                      </div>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </section>
+        `;
+      }
+      container.innerHTML = html;
+    }
+
+    function renderRawStream(kw) {
+      const container = document.getElementById('view-a');
+      const filtered = kw
+        ? rawItems.filter(i =>
+            `${i.project} ${i.source} ${i.userPrompt}`.toLowerCase().includes(kw)
+          )
+        : rawItems;
+
+      if (filtered.length === 0) {
+        container.innerHTML = `<div class="empty">暂无原始会话记录，请先点击「增量扫描」或「回溯近 7 天」。</div>`;
+        return;
+      }
+
+      const groups = new Map();
+      for (const item of filtered) {
+        if (!groups.has(item.date)) groups.set(item.date, []);
+        groups.get(item.date).push(item);
+      }
+
+      let html = '';
+      for (const [date, items] of groups.entries()) {
+        html += `
+          <section class="day-group">
+            <div class="day-header">
+              <span class="day-date">${date} · ${getWeekday(date)}</span>
+              <span class="day-meta">共 ${items.length} 条原始会话</span>
+            </div>
+            <div class="raw-list">
+              ${items.map(item => `
+                <div class="raw-item">
+                  <div class="raw-meta">
+                    <span class="raw-time">${item.time}</span>
+                    <span class="pill">${escapeHtml(item.project)}</span>
+                    <span class="pill cat">${escapeHtml(item.source)}</span>
+                    <span>session: ${escapeHtml(item.sessionId.slice(0, 8))}</span>
+                  </div>
+                  <p class="raw-prompt">${escapeHtml(item.userPrompt)}</p>
+                </div>
+              `).join('')}
+            </div>
+          </section>
+        `;
+      }
+      container.innerHTML = html;
+    }
+
     function clearDateFilter() {
       document.getElementById('date-filter').value = '';
-      loadTimeline();
+      refreshActiveView();
+    }
+
+    async function toggleSelect(id, selected) {
+      const item = timelineItems.find(i => i.id === id);
+      if (item) item.selected = selected;
+      renderActiveView();
+      await patchItem(id, { selected });
     }
 
     async function scanLogs(backfill) {
-      showToast('正在扫描并整理...');
+      showToast('正在扫描 Claude Code 与 Orca 日志...');
       const res = await fetch('/api/scan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -263,8 +660,8 @@
         showToast(data.error || '扫描失败', true);
         return;
       }
-      showToast(`扫描完成：提取 ${data.rawCount} 条对话，生成 ${data.insertedItems.length} 条时间线`);
-      loadTimeline();
+      showToast(`扫描完成：提取 ${data.rawCount} 条对话，生成 ${data.insertedItems.length} 个时间轴节点`);
+      refreshActiveView();
     }
 
     async function patchItem(id, patch) {
@@ -284,7 +681,7 @@
       const res = await fetch(`/api/timeline/${id}`, { method: 'DELETE' });
       if (res.ok) {
         showToast('已删除');
-        loadTimeline();
+        refreshActiveView();
       }
     }
 
@@ -300,7 +697,7 @@
         return;
       }
       showToast(`成功上报 ${data.reportedCount} 条到飞书多维表格`);
-      loadTimeline();
+      refreshActiveView();
     }
 
     async function notifyBot() {
@@ -332,11 +729,11 @@
         return;
       }
       showToast(data.message || '日报处理完成');
-      loadTimeline();
+      refreshActiveView();
     }
 
     loadHealth();
-    loadTimeline();
+    refreshActiveView();
   </script>
 </body>
 </html>
