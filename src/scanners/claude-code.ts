@@ -56,23 +56,66 @@ function formatLocalTime(ts: number): string {
   return `${hh}:${mm}`;
 }
 
+const gitRepoNameCache = new Map<string, string>();
+
+function resolveGitRepoNameFromDisk(dirPath: string): string | null {
+  if (gitRepoNameCache.has(dirPath)) {
+    return gitRepoNameCache.get(dirPath) ?? null;
+  }
+
+  try {
+    if (!fs.existsSync(dirPath)) return null;
+    let cur = dirPath;
+    for (let i = 0; i < 6; i++) {
+      const dotGit = path.join(cur, '.git');
+      if (fs.existsSync(dotGit)) {
+        const stat = fs.statSync(dotGit);
+        if (stat.isDirectory()) {
+          const name = path.basename(cur);
+          gitRepoNameCache.set(dirPath, name);
+          return name;
+        }
+        if (stat.isFile()) {
+          // Worktree .git file points to: gitdir: /path/to/repo/.git/worktrees/<wt>
+          const content = fs.readFileSync(dotGit, 'utf-8');
+          const m = content.match(/gitdir:\s*(.+)/i);
+          if (m) {
+            const gitDir = path.resolve(cur, m[1].trim()).replace(/\\/g, '/');
+            const wtMatch = gitDir.match(/^(.*)\/\.git\/worktrees\/[^/]+$/);
+            if (wtMatch) {
+              const name = path.basename(wtMatch[1]);
+              gitRepoNameCache.set(dirPath, name);
+              return name;
+            }
+          }
+        }
+      }
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+  } catch {
+    // Ignore filesystem errors
+  }
+  return null;
+}
+
 export function normalizeProjectName(projectPath: string): string {
   if (!projectPath) return 'unknown';
   const normalized = projectPath.replace(/\\/g, '/').replace(/\/+$/, '');
 
-  // Handle Orca worktree paths: .../orca/workspaces/<repo>/<worktree>
-  const orcaMatch = normalized.match(/\/orca\/workspaces\/([^/]+)\/([^/]+)$/);
-  if (orcaMatch) {
-    return `${orcaMatch[1]}/${orcaMatch[2]}`;
-  }
+  // 1. Prefer resolving true git repository root on disk (handles git worktrees)
+  const diskRepo = resolveGitRepoNameFromDisk(normalized);
+  if (diskRepo) return diskRepo;
 
-  // Handle Antigravity worktree paths: .../.gemini/antigravity/worktrees/<repo>/<worktree>
-  const agyMatch = normalized.match(/\/worktrees\/([^/]+)\/([^/]+)$/);
-  if (agyMatch) {
-    return `${agyMatch[1]}/${agyMatch[2]}`;
-  }
+  // 2. Fallback path rules for remote/deleted worktrees
+  const orcaMatch = normalized.match(/\/orca\/workspaces\/([^/]+)(?:\/|$)/);
+  if (orcaMatch) return orcaMatch[1];
 
-  // Handle encoded Claude project dir names like -home-user-IdeaProjects-my-repo
+  const wtMatch = normalized.match(/\/worktrees\/([^/]+)(?:\/|$)/);
+  if (wtMatch) return wtMatch[1];
+
+  // 3. Encoded Claude project dir names like -home-user-IdeaProjects-my-repo
   if (normalized.startsWith('-') && !normalized.includes('/')) {
     const parts = normalized.split('-').filter(Boolean);
     return parts.slice(-2).join('-') || normalized;
@@ -131,7 +174,6 @@ export function groupActivitiesIntoBlocks(
 
     const canMerge =
       prev &&
-      prev.source === act.source &&
       prev.project === act.project &&
       prev.date === date &&
       act.timestamp - prev.endTs <= gapMs;

@@ -185,8 +185,23 @@ export class WorklogDatabase {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)
     `);
 
+    const checkStmt = this.db.prepare(`
+      SELECT id FROM timeline_items
+      WHERE date = ? AND start_time = ? AND end_time = ? AND project = ? AND title = ?
+      LIMIT 1
+    `);
+
     const insertedIds: number[] = [];
     for (const item of items) {
+      const existing = checkStmt.get(
+        item.date,
+        item.startTime,
+        item.endTime,
+        item.project,
+        item.title,
+      ) as { id: number } | undefined;
+      if (existing) continue;
+
       const res = stmt.run(
         item.date,
         item.startTime,

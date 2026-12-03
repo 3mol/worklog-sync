@@ -1,8 +1,11 @@
 import { config } from '../config.js';
 import { WorklogDatabase, type TimelineItem } from '../db/sqlite.js';
-import { ClaudeCodeScanner } from '../scanners/claude-code.js';
+import {
+  ClaudeCodeScanner,
+  groupActivitiesIntoBlocks,
+} from '../scanners/claude-code.js';
 import { OrcaScanner } from '../scanners/orca.js';
-import type { ActivityBlock, AgentScanner, RawActivity } from '../scanners/types.js';
+import type { AgentScanner, RawActivity } from '../scanners/types.js';
 import {
   generateDailyReport,
   summarizeBlocks,
@@ -46,7 +49,6 @@ export async function runScanAndSummarize(
 
   let totalRawCount = 0;
   const allActivities: RawActivity[] = [];
-  const allBlocks: ActivityBlock[] = [];
   const pendingCursors: Array<{ key: string; ts: number }> = [];
 
   for (const scanner of scanners) {
@@ -63,7 +65,6 @@ export async function runScanAndSummarize(
     const scanResult = await scanner.scan(sinceTs);
     totalRawCount += scanResult.activities.length;
     allActivities.push(...scanResult.activities);
-    allBlocks.push(...scanResult.blocks);
 
     if (
       scanResult.latestTimestamp !== null &&
@@ -72,6 +73,22 @@ export async function runScanAndSummarize(
       pendingCursors.push({ key: cursorKey, ts: scanResult.latestTimestamp });
     }
   }
+
+  // Deduplicate identical prompts collected by both claude-code and orca/claude
+  const seen = new Set<string>();
+  const dedupedActivities: RawActivity[] = [];
+  for (const act of allActivities) {
+    const bucket = Math.floor(act.timestamp / 15000);
+    const key = `${act.project}:${bucket}:${act.userPrompt.slice(0, 64)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    dedupedActivities.push(act);
+  }
+
+  const allBlocks = groupActivitiesIntoBlocks(
+    dedupedActivities,
+    config.blockGapMinutes,
+  );
 
   if (allBlocks.length === 0) {
     return {
@@ -84,9 +101,7 @@ export async function runScanAndSummarize(
     };
   }
 
-  db.insertRawActivities(allActivities);
-
-  allBlocks.sort((a, b) => a.startTs - b.startTs);
+  db.insertRawActivities(dedupedActivities);
 
   const { items: summarized, usedLlm } = await summarizeBlocks(allBlocks, {
     apiKey: config.openaiApiKey,

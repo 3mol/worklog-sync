@@ -6,6 +6,7 @@ import type { NewTimelineItem, TimelineItem } from '../db/sqlite.js';
 const TimelineOutputSchema = z.object({
   items: z.array(
     z.object({
+      blockIds: z.array(z.number()).optional(),
       date: z.string(),
       startTime: z.string(),
       endTime: z.string(),
@@ -78,56 +79,68 @@ export async function summarizeBlocks(
 
   const systemPrompt = [
     '你是一个研发工作日志整理助手。',
-    '你会收到用户在 AI 编程助手（如 Claude Code）中的原始对话片段（按项目与时间段聚类）。',
-    '请过滤掉无意义的碎语、单纯的报错粘贴或闲聊，把同一时间段内的工作提炼为领导能看懂的工作时间线。',
-    '请严格输出 JSON 对象，格式为：{ "items": [ { "date": "YYYY-MM-DD", "startTime": "HH:mm", "endTime": "HH:mm", "project": "项目名", "title": "15-25字工作标题", "summary": "1-2句清晰产出摘要", "category": "功能开发|Bug修复|方案调研|重构优化|运维配置|其他", "meaningful": true } ] }。',
-    '如果某个片段确实只是纯闲聊或无实质工作内容，将 meaningful 设为 false，但仍尽量合并同类连续任务，保持时间线精简。',
+    '你会收到用户在 AI 编程助手中的原始对话片段（已按项目与时间段聚类，每个片段有 index）。',
+    '请过滤掉无意义的碎语、单纯的报错粘贴或闲聊，把同一时间段内同一项目的连续工作合并提炼为领导能看懂的工作时间线。',
+    '请严格输出 JSON 对象，格式为：{ "items": [ { "blockIds": [0, 1], "date": "YYYY-MM-DD", "startTime": "HH:mm", "endTime": "HH:mm", "project": "项目名", "title": "15-25字工作标题", "summary": "1-2句清晰产出摘要", "category": "功能开发|Bug修复|方案调研|重构优化|运维配置|其他", "meaningful": true } ] }。',
+    '重要：不要编造时间或项目，必须使用输入中的 date/startTime/endTime/project（若合并多个片段，取最早 startTime 和最晚 endTime）；绝对不要输出 NA。',
   ].join('\n');
 
-  const completion = await client.chat.completions.create({
-    model: llmConfig.model,
-    temperature: 0.2,
-    response_format: { type: 'json_object' },
-    messages: [
-      { role: 'system', content: systemPrompt },
-      {
-        role: 'user',
-        content: `请整理以下工作片段为精简时间线：\n${JSON.stringify(payload, null, 2)}`,
-      },
-    ],
-  });
+  let rawText = '';
+  try {
+    const completion = await client.chat.completions.create({
+      model: llmConfig.model,
+      temperature: 0.2,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: systemPrompt },
+        {
+          role: 'user',
+          content: `请整理以下工作片段为精简时间线：\n${JSON.stringify(payload, null, 2)}`,
+        },
+      ],
+    });
+    rawText = completion.choices[0]?.message?.content ?? '';
+  } catch (err) {
+    console.warn('[llm] 调用失败，已回退到本地规则整理:', err);
+    return { items: fallbackSummarize(blocks), usedLlm: false };
+  }
 
-  const rawText = completion.choices[0]?.message?.content ?? '';
   let parsedJson: unknown;
   try {
     parsedJson = JSON.parse(rawText);
   } catch {
+    console.warn('[llm] 返回非合法 JSON，已回退到本地规则整理');
     return { items: fallbackSummarize(blocks), usedLlm: false };
   }
 
   const parsed = TimelineOutputSchema.safeParse(parsedJson);
   if (!parsed.success) {
+    console.warn('[llm] 返回结构校验失败，已回退到本地规则整理');
     return { items: fallbackSummarize(blocks), usedLlm: false };
   }
 
-  const totalRaw = blocks.reduce((acc, b) => acc + b.prompts.length, 0);
   const isBlankOrNa = (v: string) => !v || /^(n\/?a|unknown|none|null|-+)$/i.test(v.trim());
 
   const items: NewTimelineItem[] = parsed.data.items.map((item, idx) => {
-    const fallbackBlock = blocks[idx] ?? blocks[0];
+    const matchedBlocks =
+      item.blockIds && item.blockIds.length > 0
+        ? item.blockIds.map((id) => blocks[id]).filter(Boolean)
+        : [blocks[idx] ?? blocks[0]];
+    const firstBlock = matchedBlocks[0] ?? blocks[0];
+    const lastBlock = matchedBlocks[matchedBlocks.length - 1] ?? firstBlock;
+    const rawCount = matchedBlocks.reduce((acc, b) => acc + b.prompts.length, 0);
+
     return {
-      date: isBlankOrNa(item.date) ? fallbackBlock.date : item.date,
-      startTime: isBlankOrNa(item.startTime) ? fallbackBlock.startTime : item.startTime,
-      endTime: isBlankOrNa(item.endTime) ? fallbackBlock.endTime : item.endTime,
-      project: isBlankOrNa(item.project) ? fallbackBlock.project : item.project,
+      date: isBlankOrNa(item.date) ? firstBlock.date : item.date,
+      startTime: isBlankOrNa(item.startTime) ? firstBlock.startTime : item.startTime,
+      endTime: isBlankOrNa(item.endTime) ? lastBlock.endTime : item.endTime,
+      project: isBlankOrNa(item.project) ? firstBlock.project : item.project,
       title: item.title,
       summary: item.summary,
       category: item.category,
-      source: fallbackBlock.source ?? 'claude-code',
+      source: firstBlock.source ?? 'claude-code',
       selected: item.meaningful,
-      rawCount:
-        blocks[idx]?.prompts.length ??
-        Math.max(1, Math.round(totalRaw / parsed.data.items.length)),
+      rawCount: Math.max(1, rawCount),
     };
   });
 
