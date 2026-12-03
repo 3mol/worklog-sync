@@ -45,6 +45,7 @@ function fallbackSummarize(blocks: ActivityBlock[]): NewTimelineItem[] {
       startTime: block.startTime,
       endTime: block.endTime,
       project: block.project,
+      touchedProjects: block.touchedProjects,
       title,
       summary: `共 ${block.prompts.length} 条交互${extraProjects}：${samplePrompts}`,
       category: '开发调试',
@@ -136,12 +137,18 @@ export async function summarizeBlocks(
     const firstBlock = matchedBlocks[0] ?? blocks[0];
     const lastBlock = matchedBlocks[matchedBlocks.length - 1] ?? firstBlock;
     const rawCount = matchedBlocks.reduce((acc, b) => acc + b.prompts.length, 0);
+    const project = isBlankOrNa(item.project) ? firstBlock.project : item.project;
+    const touchedSet = new Set<string>([project]);
+    for (const b of matchedBlocks) {
+      for (const p of b.touchedProjects) touchedSet.add(p);
+    }
 
     return {
       date: isBlankOrNa(item.date) ? firstBlock.date : item.date,
       startTime: isBlankOrNa(item.startTime) ? firstBlock.startTime : item.startTime,
       endTime: isBlankOrNa(item.endTime) ? lastBlock.endTime : item.endTime,
-      project: isBlankOrNa(item.project) ? firstBlock.project : item.project,
+      project,
+      touchedProjects: [...touchedSet],
       title: item.title,
       summary: item.summary,
       category: item.category,

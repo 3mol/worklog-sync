@@ -10,6 +10,7 @@ export interface TimelineItem {
   startTime: string;
   endTime: string;
   project: string;
+  touchedProjects: string[];
   title: string;
   summary: string;
   category: string;
@@ -27,6 +28,7 @@ export interface NewTimelineItem {
   startTime: string;
   endTime: string;
   project: string;
+  touchedProjects: string[];
   title: string;
   summary: string;
   category: string;
@@ -52,6 +54,7 @@ export interface RawActivityRecord {
   source: string;
   sessionId: string;
   project: string;
+  touchedProjects: string[];
   timestamp: number;
   date: string;
   time: string;
@@ -62,6 +65,7 @@ export interface NewRawActivityRecord {
   source: string;
   sessionId: string;
   project: string;
+  touchedProjects?: string[];
   timestamp: number;
   userPrompt: string;
 }
@@ -72,6 +76,7 @@ interface TimelineRow {
   start_time: string;
   end_time: string;
   project: string;
+  touched_projects: string | null;
   title: string;
   summary: string;
   category: string;
@@ -84,6 +89,19 @@ interface TimelineRow {
   updated_at: number;
 }
 
+function parseTouchedProjects(raw: string | null | undefined, fallbackProject: string): string[] {
+  if (!raw) return [fallbackProject];
+  try {
+    const arr = JSON.parse(raw);
+    if (Array.isArray(arr) && arr.length > 0) {
+      return arr.filter((x): x is string => typeof x === 'string' && x.length > 0);
+    }
+  } catch {
+    // Ignore malformed JSON
+  }
+  return [fallbackProject];
+}
+
 function mapRow(row: TimelineRow): TimelineItem {
   return {
     id: row.id,
@@ -91,6 +109,7 @@ function mapRow(row: TimelineRow): TimelineItem {
     startTime: row.start_time,
     endTime: row.end_time,
     project: row.project,
+    touchedProjects: parseTouchedProjects(row.touched_projects, row.project),
     title: row.title,
     summary: row.summary,
     category: row.category,
@@ -126,6 +145,7 @@ export class WorklogDatabase {
         start_time TEXT NOT NULL,
         end_time TEXT NOT NULL,
         project TEXT NOT NULL,
+        touched_projects TEXT,
         title TEXT NOT NULL,
         summary TEXT NOT NULL,
         category TEXT NOT NULL,
@@ -146,6 +166,7 @@ export class WorklogDatabase {
         source TEXT NOT NULL,
         session_id TEXT NOT NULL,
         project TEXT NOT NULL,
+        touched_projects TEXT,
         timestamp INTEGER NOT NULL,
         date TEXT NOT NULL,
         time TEXT NOT NULL,
@@ -157,6 +178,15 @@ export class WorklogDatabase {
       CREATE INDEX IF NOT EXISTS idx_raw_date ON raw_activities(date);
       CREATE INDEX IF NOT EXISTS idx_raw_ts ON raw_activities(timestamp);
     `);
+
+    // Safe migrations for existing databases
+    for (const table of ['timeline_items', 'raw_activities']) {
+      try {
+        this.db.exec(`ALTER TABLE ${table} ADD COLUMN touched_projects TEXT`);
+      } catch {
+        // Column already exists
+      }
+    }
   }
 
   getCursor(key: string): number {
@@ -180,9 +210,9 @@ export class WorklogDatabase {
     const now = Date.now();
     const stmt = this.db.prepare(`
       INSERT INTO timeline_items (
-        date, start_time, end_time, project, title, summary, category,
+        date, start_time, end_time, project, touched_projects, title, summary, category,
         source, status, selected, raw_count, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)
     `);
 
     const checkStmt = this.db.prepare(`
@@ -207,6 +237,7 @@ export class WorklogDatabase {
         item.startTime,
         item.endTime,
         item.project,
+        JSON.stringify(item.touchedProjects ?? [item.project]),
         item.title,
         item.summary,
         item.category,
@@ -300,8 +331,8 @@ export class WorklogDatabase {
     const now = Date.now();
     const stmt = this.db.prepare(`
       INSERT OR IGNORE INTO raw_activities (
-        source, session_id, project, timestamp, date, time, user_prompt, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        source, session_id, project, touched_projects, timestamp, date, time, user_prompt, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     let inserted = 0;
@@ -314,6 +345,7 @@ export class WorklogDatabase {
         item.source,
         item.sessionId,
         item.project,
+        JSON.stringify(item.touchedProjects ?? [item.project]),
         item.timestamp,
         date,
         time,
@@ -327,14 +359,15 @@ export class WorklogDatabase {
 
   listRawActivities(date?: string): RawActivityRecord[] {
     const sql = date
-      ? 'SELECT id, source, session_id, project, timestamp, date, time, user_prompt FROM raw_activities WHERE date = ? ORDER BY timestamp DESC LIMIT 500'
-      : 'SELECT id, source, session_id, project, timestamp, date, time, user_prompt FROM raw_activities ORDER BY timestamp DESC LIMIT 300';
+      ? 'SELECT id, source, session_id, project, touched_projects, timestamp, date, time, user_prompt FROM raw_activities WHERE date = ? ORDER BY timestamp DESC LIMIT 500'
+      : 'SELECT id, source, session_id, project, touched_projects, timestamp, date, time, user_prompt FROM raw_activities ORDER BY timestamp DESC LIMIT 300';
     const stmt = this.db.prepare(sql);
     const rows = (date ? stmt.all(date) : stmt.all()) as Array<{
       id: number;
       source: string;
       session_id: string;
       project: string;
+      touched_projects: string | null;
       timestamp: number;
       date: string;
       time: string;
@@ -346,6 +379,7 @@ export class WorklogDatabase {
       source: r.source,
       sessionId: r.session_id,
       project: r.project,
+      touchedProjects: parseTouchedProjects(r.touched_projects, r.project),
       timestamp: r.timestamp,
       date: r.date,
       time: r.time,

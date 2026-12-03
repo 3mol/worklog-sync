@@ -288,6 +288,11 @@
       color: #67e8f9;
       border-color: rgba(6, 182, 212, 0.25);
     }
+    .pill.cross {
+      background: rgba(236, 72, 153, 0.16);
+      color: #f472b6;
+      border-color: rgba(236, 72, 153, 0.3);
+    }
     .pill.status-reported {
       background: rgba(16, 185, 129, 0.16);
       color: #34d399;
@@ -556,6 +561,7 @@
             <div class="tl-list">
               ${items.map(item => {
                 const isReported = item.status === 'reported';
+                const extraProjects = (item.touchedProjects || []).filter(p => p && p !== item.project);
                 return `
                   <div class="tl-row ${item.status} ${item.selected ? 'selected' : ''}" id="row-${item.id}">
                     <div class="tl-time">
@@ -570,6 +576,7 @@
                         <input type="text" class="proj-input" value="${escapeHtml(item.project)}"
                           onchange="patchItem(${item.id}, { project: this.value })" ${isReported ? 'disabled' : ''} />
                         <span class="pill cat">${escapeHtml(item.category)}</span>
+                        ${extraProjects.length > 0 ? `<span class="pill cross" title="工具调用实际修改了这些项目">🔀 跨项目: ${escapeHtml(extraProjects.join(', '))}</span>` : ''}
                         <span class="pill status-${item.status}">${isReported ? '✅ 已上报' : '📝 待确认'}</span>
                       </div>
                       <input type="text" class="title-input" value="${escapeHtml(item.title)}"
@@ -618,17 +625,21 @@
               <span class="day-meta">共 ${items.length} 条原始会话</span>
             </div>
             <div class="raw-list">
-              ${items.map(item => `
+              ${items.map(item => {
+                const extraProjects = (item.touchedProjects || []).filter(p => p && p !== item.project);
+                return `
                 <div class="raw-item">
                   <div class="raw-meta">
                     <span class="raw-time">${item.time}</span>
                     <span class="pill">${escapeHtml(item.project)}</span>
                     <span class="pill cat">${escapeHtml(item.source)}</span>
+                    ${extraProjects.length > 0 ? `<span class="pill cross">🔀 跨项目: ${escapeHtml(extraProjects.join(', '))}</span>` : ''}
                     <span>session: ${escapeHtml(item.sessionId.slice(0, 8))}</span>
                   </div>
                   <p class="raw-prompt">${escapeHtml(item.userPrompt)}</p>
                 </div>
-              `).join('')}
+              `;
+              }).join('')}
             </div>
           </section>
         `;
