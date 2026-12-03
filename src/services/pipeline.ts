@@ -5,6 +5,7 @@ import {
   groupActivitiesIntoBlocks,
 } from '../scanners/claude-code.js';
 import { OrcaScanner } from '../scanners/orca.js';
+import { GitScanner } from '../scanners/git.js';
 import type { AgentScanner, RawActivity } from '../scanners/types.js';
 import {
   generateDailyReport,
@@ -45,6 +46,7 @@ export async function runScanAndSummarize(
       config.blockGapMinutes,
     ),
     new OrcaScanner(config.orcaConfigDir, config.blockGapMinutes),
+    new GitScanner(config.gitScanDirs, config.gitAuthors, config.blockGapMinutes),
   ];
 
   let totalRawCount = 0;

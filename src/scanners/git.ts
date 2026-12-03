@@ -1,0 +1,174 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import {
+  groupActivitiesIntoBlocks,
+  normalizeProjectName,
+  sanitizePrompt,
+} from './claude-code.js';
+import type { AgentScanner, RawActivity, ScanResult } from './types.js';
+
+const execFileAsync = promisify(execFile);
+
+const SKIP_DIRS = new Set([
+  'node_modules',
+  '.git',
+  'target',
+  'dist',
+  'build',
+  'out',
+  '.next',
+  '.nuxt',
+  'vendor',
+  '__pycache__',
+  '.venv',
+]);
+
+function findGitRepos(roots: string[], maxDepth = 4): string[] {
+  const repos: string[] = [];
+  const seenCommonDirs = new Set<string>();
+
+  function walk(dir: string, depth: number) {
+    if (depth > maxDepth || !fs.existsSync(dir)) return;
+
+    const dotGit = path.join(dir, '.git');
+    if (fs.existsSync(dotGit)) {
+      let key = dir;
+      try {
+        const stat = fs.statSync(dotGit);
+        if (stat.isFile()) {
+          const content = fs.readFileSync(dotGit, 'utf-8');
+          const m = content.match(/gitdir:\s*(.+)/i);
+          if (m) {
+            const gitDir = path.resolve(dir, m[1].trim()).replace(/\\/g, '/');
+            const wtMatch = gitDir.match(/^(.*\/\.git)\/worktrees\/[^/]+$/);
+            key = wtMatch ? wtMatch[1] : gitDir;
+          }
+        } else {
+          key = dotGit;
+        }
+      } catch {
+        // Fallback to dir path
+      }
+
+      if (!seenCommonDirs.has(key)) {
+        seenCommonDirs.add(key);
+        repos.push(dir);
+      }
+      return;
+    }
+
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (SKIP_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
+      walk(path.join(dir, entry.name), depth + 1);
+    }
+  }
+
+  for (const root of roots) {
+    walk(root, 0);
+  }
+  return repos;
+}
+
+export class GitScanner implements AgentScanner {
+  readonly name = 'git';
+
+  constructor(
+    private readonly scanDirs: string[],
+    private readonly authors: string[],
+    private readonly blockGapMinutes = 30,
+  ) {}
+
+  private matchesAuthor(authorName: string, authorEmail: string): boolean {
+    if (this.authors.length === 0) return true;
+    const nameLower = authorName.toLowerCase();
+    const emailLower = authorEmail.toLowerCase();
+    return this.authors.some((target) => {
+      const t = target.toLowerCase();
+      return nameLower === t || emailLower === t || nameLower.includes(t);
+    });
+  }
+
+  async scan(sinceTimestamp: number): Promise<ScanResult> {
+    if (this.scanDirs.length === 0) {
+      return { activities: [], blocks: [], latestTimestamp: null };
+    }
+
+    const repos = findGitRepos(this.scanDirs);
+    if (repos.length === 0) {
+      return { activities: [], blocks: [], latestTimestamp: null };
+    }
+
+    const sinceIso = new Date(Math.max(0, sinceTimestamp - 1000)).toISOString();
+    const activities: RawActivity[] = [];
+    const seenHashes = new Set<string>();
+
+    for (const repoDir of repos) {
+      const project = normalizeProjectName(repoDir);
+      try {
+        const { stdout } = await execFileAsync(
+          'git',
+          [
+            '-C',
+            repoDir,
+            'log',
+            '--all',
+            `--since=${sinceIso}`,
+            '--format=%H%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b%x1e',
+          ],
+          { maxBuffer: 10 * 1024 * 1024 },
+        );
+
+        const records = stdout.split('\x1e');
+        for (const rec of records) {
+          const trimmed = rec.trim();
+          if (!trimmed) continue;
+          const [hash, authorName = '', authorEmail = '', epochStr = '', subject = '', body = ''] =
+            trimmed.split('\x1f');
+
+          if (!hash || seenHashes.has(hash)) continue;
+          if (!this.matchesAuthor(authorName.trim(), authorEmail.trim())) continue;
+
+          const ts = Number(epochStr) * 1000;
+          if (!Number.isFinite(ts) || ts <= sinceTimestamp) continue;
+
+          seenHashes.add(hash);
+          const cleanBody = body.trim();
+          const msg = cleanBody
+            ? `[git commit] ${subject.trim()}\n${cleanBody}`
+            : `[git commit] ${subject.trim()}`;
+
+          activities.push({
+            source: this.name,
+            sessionId: hash,
+            project,
+            touchedProjects: [project],
+            timestamp: ts,
+            userPrompt: sanitizePrompt(msg),
+          });
+        }
+      } catch {
+        // Skip repos with no commits or unreadable git history
+      }
+    }
+
+    let latestTimestamp: number | null = null;
+    for (const act of activities) {
+      if (latestTimestamp === null || act.timestamp > latestTimestamp) {
+        latestTimestamp = act.timestamp;
+      }
+    }
+
+    const blocks = groupActivitiesIntoBlocks(activities, this.blockGapMinutes);
+    return { activities, blocks, latestTimestamp };
+  }
+}

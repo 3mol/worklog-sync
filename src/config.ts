@@ -24,6 +24,15 @@ export const config = {
   orcaConfigDir: expandHome(
     process.env.ORCA_CONFIG_DIR ?? '~/.config/orca',
   ),
+  gitScanDirs: (process.env.GIT_SCAN_DIRS ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map(expandHome),
+  gitAuthors: (process.env.GIT_AUTHORS ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
   blockGapMinutes: Number(process.env.BLOCK_GAP_MINUTES ?? 30),
 
   openaiApiKey: process.env.OPENAI_API_KEY ?? '',
