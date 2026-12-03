@@ -25,12 +25,17 @@ const SKIP_DIRS = new Set([
   '.venv',
 ]);
 
-function findGitRepos(roots: string[], maxDepth = 4): string[] {
+function findGitRepos(roots: string[], maxDepth = 2): string[] {
   const repos: string[] = [];
   const seenCommonDirs = new Set<string>();
 
   function walk(dir: string, depth: number) {
-    if (depth > maxDepth || !fs.existsSync(dir)) return;
+    if (!fs.existsSync(dir)) {
+      if (depth === 0) {
+        console.warn(`[git-scanner] 目录不存在: ${dir}`);
+      }
+      return;
+    }
 
     const dotGit = path.join(dir, '.git');
     if (fs.existsSync(dotGit)) {
@@ -59,6 +64,8 @@ function findGitRepos(roots: string[], maxDepth = 4): string[] {
       return;
     }
 
+    if (depth >= maxDepth) return;
+
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -67,9 +74,18 @@ function findGitRepos(roots: string[], maxDepth = 4): string[] {
     }
 
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
       if (SKIP_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
-      walk(path.join(dir, entry.name), depth + 1);
+      const fullPath = path.join(dir, entry.name);
+      let isDir = entry.isDirectory();
+      if (!isDir && entry.isSymbolicLink()) {
+        try {
+          isDir = fs.statSync(fullPath).isDirectory();
+        } catch {
+          isDir = false;
+        }
+      }
+      if (!isDir) continue;
+      walk(fullPath, depth + 1);
     }
   }
 
