@@ -468,4 +468,35 @@ export class WorklogDatabase {
       updatedAt: row.updated_at,
     };
   }
+
+  listDailyReports(date?: string): Array<{
+    date: string;
+    markdown: string;
+    itemCount: number;
+    usedLlm: boolean;
+    pushed: boolean;
+    updatedAt: number;
+  }> {
+    const sql = date
+      ? 'SELECT date, markdown, item_count, used_llm, pushed, updated_at FROM daily_reports WHERE date = ? ORDER BY date DESC'
+      : 'SELECT date, markdown, item_count, used_llm, pushed, updated_at FROM daily_reports ORDER BY date DESC LIMIT 60';
+    const stmt = this.db.prepare(sql);
+    const rows = (date ? stmt.all(date) : stmt.all()) as Array<{
+      date: string;
+      markdown: string;
+      item_count: number;
+      used_llm: number;
+      pushed: number;
+      updated_at: number;
+    }>;
+
+    return rows.map((row) => ({
+      date: row.date,
+      markdown: row.markdown,
+      itemCount: row.item_count,
+      usedLlm: row.used_llm === 1,
+      pushed: row.pushed === 1,
+      updatedAt: row.updated_at,
+    }));
+  }
 }

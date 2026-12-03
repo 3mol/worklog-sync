@@ -204,6 +204,12 @@ app.get('/api/daily-report', (c) => {
   return c.json({ report });
 });
 
+app.get('/api/daily-reports', (c) => {
+  const date = c.req.query('date') || undefined;
+  const reports = db.listDailyReports(date);
+  return c.json({ reports });
+});
+
 app.post('/api/daily-report', async (c) => {
   try {
     const body = (await c.req.json().catch(() => ({}))) as {

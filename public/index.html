@@ -648,6 +648,37 @@
       word-break: break-word;
     }
 
+    /* R-Side: History Daily Reports */
+    .report-list {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .report-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px 18px;
+      backdrop-filter: blur(10px);
+    }
+    .report-card-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 12px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    .report-card-body {
+      font-size: 14px;
+      line-height: 1.7;
+      color: #e2e8f0;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
     /* Floating Bottom Action Bar */
     .bottom-bar {
       position: fixed;
@@ -710,6 +741,7 @@
       <div class="ab-switch" role="tablist">
         <button class="ab-btn active" id="tab-b" onclick="switchSide('B')">✨ B面 · 智能时间轴</button>
         <button class="ab-btn" id="tab-a" onclick="switchSide('A')">🧾 A面 · 原始会话流</button>
+        <button class="ab-btn" id="tab-r" onclick="switchSide('R')">📅 历史日报</button>
       </div>
     </header>
 
@@ -752,6 +784,7 @@
 
     <div id="view-b"></div>
     <div id="view-a" style="display:none;"></div>
+    <div id="view-r" style="display:none;"></div>
   </div>
 
   <div class="bottom-bar" id="bottom-bar">
@@ -783,6 +816,7 @@
     let selectedGanttItemId = null;
     let timelineItems = [];
     let rawItems = [];
+    let reportItems = [];
 
     function showToast(msg, isError = false) {
       const el = document.getElementById('toast');
@@ -810,8 +844,10 @@
       activeSide = side;
       document.getElementById('tab-b').classList.toggle('active', side === 'B');
       document.getElementById('tab-a').classList.toggle('active', side === 'A');
+      document.getElementById('tab-r').classList.toggle('active', side === 'R');
       document.getElementById('view-b').style.display = side === 'B' ? 'block' : 'none';
       document.getElementById('view-a').style.display = side === 'A' ? 'block' : 'none';
+      document.getElementById('view-r').style.display = side === 'R' ? 'block' : 'none';
       document.getElementById('b-sub-switch').style.display = side === 'B' ? 'inline-flex' : 'none';
       document.getElementById('bottom-bar').classList.toggle('hidden', side !== 'B');
       refreshActiveView();
@@ -844,10 +880,14 @@
         const res = await fetch(`/api/timeline${q}`);
         const data = await res.json();
         timelineItems = data.items || [];
-      } else {
+      } else if (activeSide === 'A') {
         const res = await fetch(`/api/raw${q}`);
         const data = await res.json();
         rawItems = data.items || [];
+      } else {
+        const res = await fetch(`/api/daily-reports${q}`);
+        const data = await res.json();
+        reportItems = data.reports || [];
       }
       renderActiveView();
     }
@@ -856,8 +896,10 @@
       const kw = (document.getElementById('keyword-filter').value || '').trim().toLowerCase();
       if (activeSide === 'B') {
         renderTimeline(kw);
-      } else {
+      } else if (activeSide === 'A') {
         renderRawStream(kw);
+      } else {
+        renderHistoryReports(kw);
       }
     }
 
@@ -1062,6 +1104,67 @@
       container.innerHTML = html;
     }
 
+    function renderHistoryReports(kw) {
+      const container = document.getElementById('view-r');
+      const filtered = kw
+        ? reportItems.filter(r => `${r.date} ${r.markdown}`.toLowerCase().includes(kw))
+        : reportItems;
+
+      if (filtered.length === 0) {
+        container.innerHTML = `<div class="empty">暂无历史日报记录，点击「🧠 分析 ▾ → 生成今日日报」即可生成并保存。</div>`;
+        return;
+      }
+
+      container.innerHTML = `<div class="report-list">${filtered.map((r, idx) => {
+        const timeStr = r.updatedAt ? new Date(r.updatedAt).toLocaleTimeString('zh-CN', { hour12: false }) : '';
+        return `
+          <div class="report-card">
+            <div class="report-card-head">
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <span class="day-date">📅 ${r.date} · ${getWeekday(r.date)}</span>
+                <span class="pill">${r.itemCount} 个节点</span>
+                <span class="pill cat">${r.usedLlm ? 'LLM 汇总' : '规则汇总'}</span>
+                <span class="pill ${r.pushed ? 'status-reported' : 'status-draft'}">${r.pushed ? '✅ 已推送飞书' : '未推送'}</span>
+                ${timeStr ? `<span style="font-size:12px; color:var(--dim);">更新于 ${timeStr}</span>` : ''}
+              </div>
+              <div style="display:flex; gap:8px;">
+                <button class="btn" onclick="copyReportByDate('${r.date}')">复制 Markdown</button>
+                <button class="btn primary" onclick="regenerateReport('${r.date}')">重新生成并推送</button>
+              </div>
+            </div>
+            <div class="report-card-body">${escapeHtml(r.markdown)}</div>
+          </div>
+        `;
+      }).join('')}</div>`;
+    }
+
+    async function copyReportByDate(date) {
+      const target = reportItems.find(r => r.date === date);
+      if (!target) return;
+      await navigator.clipboard.writeText(target.markdown || '');
+      showToast('已复制日报 Markdown 到剪贴板');
+    }
+
+    async function regenerateReport(date) {
+      setProgressBar(true, `📝 正在重新生成 ${date} 日报...`, '请稍候');
+      try {
+        const res = await fetch('/api/daily-report', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ date, notify: true }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showToast(data.error || '生成失败', true);
+          return;
+        }
+        showToast(data.message || '处理完成');
+        refreshActiveView();
+      } finally {
+        setProgressBar(false);
+      }
+    }
+
     function renderRawStream(kw) {
       const container = document.getElementById('view-a');
       const filtered = kw
@@ -1110,6 +1213,67 @@
         `;
       }
       container.innerHTML = html;
+    }
+
+    function renderHistoryReports(kw) {
+      const container = document.getElementById('view-r');
+      const filtered = kw
+        ? reportItems.filter(r => `${r.date} ${r.markdown}`.toLowerCase().includes(kw))
+        : reportItems;
+
+      if (filtered.length === 0) {
+        container.innerHTML = `<div class="empty">暂无历史日报记录，点击「🧠 分析 ▾ → 生成今日日报」即可生成并保存。</div>`;
+        return;
+      }
+
+      container.innerHTML = `<div class="report-list">${filtered.map((r, idx) => {
+        const timeStr = r.updatedAt ? new Date(r.updatedAt).toLocaleTimeString('zh-CN', { hour12: false }) : '';
+        return `
+          <div class="report-card">
+            <div class="report-card-head">
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <span class="day-date">📅 ${r.date} · ${getWeekday(r.date)}</span>
+                <span class="pill">${r.itemCount} 个节点</span>
+                <span class="pill cat">${r.usedLlm ? 'LLM 汇总' : '规则汇总'}</span>
+                <span class="pill ${r.pushed ? 'status-reported' : 'status-draft'}">${r.pushed ? '✅ 已推送飞书' : '未推送'}</span>
+                ${timeStr ? `<span style="font-size:12px; color:var(--dim);">更新于 ${timeStr}</span>` : ''}
+              </div>
+              <div style="display:flex; gap:8px;">
+                <button class="btn" onclick="copyReportByDate('${r.date}')">复制 Markdown</button>
+                <button class="btn primary" onclick="regenerateReport('${r.date}')">重新生成并推送</button>
+              </div>
+            </div>
+            <div class="report-card-body">${escapeHtml(r.markdown)}</div>
+          </div>
+        `;
+      }).join('')}</div>`;
+    }
+
+    async function copyReportByDate(date) {
+      const target = reportItems.find(r => r.date === date);
+      if (!target) return;
+      await navigator.clipboard.writeText(target.markdown || '');
+      showToast('已复制日报 Markdown 到剪贴板');
+    }
+
+    async function regenerateReport(date) {
+      setProgressBar(true, `📝 正在重新生成 ${date} 日报...`, '请稍候');
+      try {
+        const res = await fetch('/api/daily-report', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ date, notify: true }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showToast(data.error || '生成失败', true);
+          return;
+        }
+        showToast(data.message || '处理完成');
+        refreshActiveView();
+      } finally {
+        setProgressBar(false);
+      }
     }
 
     function bindGanttDragScroll() {
