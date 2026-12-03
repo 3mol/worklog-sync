@@ -6,7 +6,7 @@ import {
 } from '../scanners/claude-code.js';
 import { OrcaScanner } from '../scanners/orca.js';
 import { GitScanner } from '../scanners/git.js';
-import type { AgentScanner, RawActivity } from '../scanners/types.js';
+import type { ActivityBlock, AgentScanner, RawActivity } from '../scanners/types.js';
 import {
   generateDailyReport,
   summarizeBlocks,
@@ -22,6 +22,14 @@ export interface PipelineOptions {
   notifyBot?: boolean;
 }
 
+export interface ScanOnlyResult {
+  rawCount: number;
+  newRawInserted: number;
+  totalBlockCount: number;
+  skippedBlockCount: number;
+  pendingBlocks: ActivityBlock[];
+}
+
 export interface PipelineResult {
   rawCount: number;
   blockCount: number;
@@ -32,107 +40,141 @@ export interface PipelineResult {
   botMessage: string;
 }
 
+export interface JobStatus {
+  scanRunning: boolean;
+  analyzeRunning: boolean;
+  analyzeBlocksCount: number;
+  lastJobId: number;
+  lastMessage: string;
+  lastError: string | null;
+  lastInsertedCount: number;
+  lastCompletedAt: number | null;
+}
+
+const jobStatus: JobStatus = {
+  scanRunning: false,
+  analyzeRunning: false,
+  analyzeBlocksCount: 0,
+  lastJobId: 0,
+  lastMessage: '',
+  lastError: null,
+  lastInsertedCount: 0,
+  lastCompletedAt: null,
+};
+
+export function getJobStatus(): JobStatus {
+  return { ...jobStatus };
+}
+
 function getCursorKey(scannerName: string): string {
   return `${scannerName}_last_ts`;
 }
 
-export async function runScanAndSummarize(
+export async function runScanOnly(
   db: WorklogDatabase,
   options: PipelineOptions = {},
-): Promise<PipelineResult> {
-  const scanners: AgentScanner[] = [
-    new ClaudeCodeScanner(
-      config.claudeHistoryPath,
-      config.claudeProjectsDir,
-      config.blockGapMinutes,
-    ),
-    new OrcaScanner(config.orcaConfigDir, config.blockGapMinutes),
-    new GitScanner(config.gitScanDirs, config.gitAuthors, config.blockGapMinutes),
-  ];
+): Promise<ScanOnlyResult> {
+  jobStatus.scanRunning = true;
+  try {
+    const scanners: AgentScanner[] = [
+      new ClaudeCodeScanner(
+        config.claudeHistoryPath,
+        config.claudeProjectsDir,
+        config.blockGapMinutes,
+      ),
+      new OrcaScanner(config.orcaConfigDir, config.blockGapMinutes),
+      new GitScanner(config.gitScanDirs, config.gitAuthors, config.blockGapMinutes),
+    ];
 
-  let totalRawCount = 0;
-  const allActivities: RawActivity[] = [];
-  const pendingCursors: Array<{ key: string; ts: number }> = [];
+    let totalRawCount = 0;
+    const allActivities: RawActivity[] = [];
+    const pendingCursors: Array<{ key: string; ts: number }> = [];
 
-  for (const scanner of scanners) {
-    const cursorKey = getCursorKey(scanner.name);
-    let sinceTs = db.getCursor(cursorKey);
+    for (const scanner of scanners) {
+      const cursorKey = getCursorKey(scanner.name);
+      let sinceTs = db.getCursor(cursorKey);
 
-    if (typeof options.lookbackHours === 'number' && options.lookbackHours > 0) {
-      sinceTs = Date.now() - options.lookbackHours * 3600 * 1000;
-    } else if (sinceTs === 0) {
-      // First run defaults to last 24 hours so we don't dump months of old history at once
-      sinceTs = Date.now() - 24 * 3600 * 1000;
+      if (typeof options.lookbackHours === 'number' && options.lookbackHours > 0) {
+        sinceTs = Date.now() - options.lookbackHours * 3600 * 1000;
+      } else if (sinceTs === 0) {
+        // First run defaults to last 24 hours so we don't dump months of old history at once
+        sinceTs = Date.now() - 24 * 3600 * 1000;
+      }
+
+      const scanResult = await scanner.scan(sinceTs);
+      totalRawCount += scanResult.activities.length;
+      allActivities.push(...scanResult.activities);
+
+      if (
+        scanResult.latestTimestamp !== null &&
+        (!options.lookbackHours || db.getCursor(cursorKey) === 0)
+      ) {
+        pendingCursors.push({ key: cursorKey, ts: scanResult.latestTimestamp });
+      }
     }
 
-    const scanResult = await scanner.scan(sinceTs);
-    totalRawCount += scanResult.activities.length;
-    allActivities.push(...scanResult.activities);
-
-    if (
-      scanResult.latestTimestamp !== null &&
-      (!options.lookbackHours || db.getCursor(cursorKey) === 0)
-    ) {
-      pendingCursors.push({ key: cursorKey, ts: scanResult.latestTimestamp });
+    // Deduplicate identical prompts collected by multiple scanners
+    const seen = new Map<string, RawActivity>();
+    const dedupedActivities: RawActivity[] = [];
+    for (const act of allActivities) {
+      const bucket = Math.floor(act.timestamp / 15000);
+      const key = `${act.project}:${bucket}:${act.userPrompt.slice(0, 64)}`;
+      const existing = seen.get(key);
+      if (existing) {
+        const merged = new Set([
+          ...(existing.touchedProjects ?? [existing.project]),
+          ...(act.touchedProjects ?? [act.project]),
+        ]);
+        existing.touchedProjects = [...merged];
+        continue;
+      }
+      seen.set(key, act);
+      dedupedActivities.push(act);
     }
-  }
 
-  // Deduplicate identical prompts collected by both claude-code and orca/claude
-  const seen = new Map<string, RawActivity>();
-  const dedupedActivities: RawActivity[] = [];
-  for (const act of allActivities) {
-    const bucket = Math.floor(act.timestamp / 15000);
-    const key = `${act.project}:${bucket}:${act.userPrompt.slice(0, 64)}`;
-    const existing = seen.get(key);
-    if (existing) {
-      const merged = new Set([
-        ...(existing.touchedProjects ?? [existing.project]),
-        ...(act.touchedProjects ?? [act.project]),
-      ]);
-      existing.touchedProjects = [...merged];
-      continue;
-    }
-    seen.set(key, act);
-    dedupedActivities.push(act);
-  }
-
-  const allBlocks = groupActivitiesIntoBlocks(
-    dedupedActivities,
-    config.blockGapMinutes,
-  );
-
-  if (allBlocks.length === 0) {
-    return {
-      rawCount: 0,
-      blockCount: 0,
-      skippedBlockCount: 0,
-      insertedItems: [],
-      usedLlm: false,
-      botNotified: false,
-      botMessage: '没有发现新的对话记录',
-    };
-  }
-
-  db.insertRawActivities(dedupedActivities);
-
-  // Skip blocks already covered in timeline_items to avoid wasting LLM tokens
-  const pendingBlocks = allBlocks.filter(
-    (b) => !db.hasTimelineCoverage(b.date, b.project, b.startTime, b.endTime),
-  );
-  const skippedBlockCount = allBlocks.length - pendingBlocks.length;
-
-  if (pendingBlocks.length === 0) {
+    const newRawInserted = db.insertRawActivities(dedupedActivities);
     for (const cursor of pendingCursors) {
       db.setCursor(cursor.key, cursor.ts);
     }
+
+    const allBlocks = groupActivitiesIntoBlocks(
+      dedupedActivities,
+      config.blockGapMinutes,
+    );
+
+    const pendingBlocks = allBlocks.filter(
+      (b) => !db.hasTimelineCoverage(b.date, b.project, b.startTime, b.endTime),
+    );
+    const skippedBlockCount = allBlocks.length - pendingBlocks.length;
+
     return {
       rawCount: totalRawCount,
-      blockCount: allBlocks.length,
+      newRawInserted,
+      totalBlockCount: allBlocks.length,
       skippedBlockCount,
+      pendingBlocks,
+    };
+  } finally {
+    jobStatus.scanRunning = false;
+  }
+}
+
+export async function runAnalyzeBlocks(
+  db: WorklogDatabase,
+  pendingBlocks: ActivityBlock[],
+  options: { notifyBot?: boolean } = {},
+): Promise<{
+  insertedItems: TimelineItem[];
+  usedLlm: boolean;
+  botNotified: boolean;
+  botMessage: string;
+}> {
+  if (pendingBlocks.length === 0) {
+    return {
       insertedItems: [],
       usedLlm: false,
       botNotified: false,
-      botMessage: `所有 ${skippedBlockCount} 个时间块均已整理，已跳过 LLM 调用`,
+      botMessage: '没有待整理的记录',
     };
   }
 
@@ -143,10 +185,6 @@ export async function runScanAndSummarize(
   });
 
   const insertedItems = db.insertTimelineItems(summarized);
-
-  for (const cursor of pendingCursors) {
-    db.setCursor(cursor.key, cursor.ts);
-  }
 
   let botNotified = false;
   let botMessage = '未启用群机器人推送';
@@ -162,13 +200,104 @@ export async function runScanAndSummarize(
   }
 
   return {
-    rawCount: totalRawCount,
-    blockCount: pendingBlocks.length,
-    skippedBlockCount,
     insertedItems,
     usedLlm,
     botNotified,
     botMessage,
+  };
+}
+
+export function triggerAsyncAnalyze(
+  db: WorklogDatabase,
+  pendingBlocks: ActivityBlock[],
+  options: { notifyBot?: boolean } = {},
+): { started: boolean; jobId: number; blocksCount: number } {
+  if (pendingBlocks.length === 0 || jobStatus.analyzeRunning) {
+    return {
+      started: false,
+      jobId: jobStatus.lastJobId,
+      blocksCount: pendingBlocks.length,
+    };
+  }
+
+  const jobId = jobStatus.lastJobId + 1;
+  jobStatus.lastJobId = jobId;
+  jobStatus.analyzeRunning = true;
+  jobStatus.analyzeBlocksCount = pendingBlocks.length;
+  jobStatus.lastError = null;
+  jobStatus.lastMessage = `正在异步分析 ${pendingBlocks.length} 个时间块...`;
+
+  void (async () => {
+    try {
+      const res = await runAnalyzeBlocks(db, pendingBlocks, options);
+      jobStatus.lastInsertedCount = res.insertedItems.length;
+      jobStatus.lastCompletedAt = Date.now();
+      jobStatus.lastMessage = `LLM 整理完成：新增 ${res.insertedItems.length} 个时间轴节点`;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      jobStatus.lastError = msg;
+      jobStatus.lastMessage = `LLM 整理失败: ${msg}`;
+    } finally {
+      jobStatus.analyzeRunning = false;
+      jobStatus.analyzeBlocksCount = 0;
+    }
+  })();
+
+  return { started: true, jobId, blocksCount: pendingBlocks.length };
+}
+
+export function getPendingBlocksFromDb(
+  db: WorklogDatabase,
+  date?: string,
+): ActivityBlock[] {
+  const raw = db.listRawActivities(date);
+  const activities: RawActivity[] = raw.map((r) => ({
+    source: r.source,
+    sessionId: r.sessionId,
+    project: r.project,
+    touchedProjects: r.touchedProjects,
+    timestamp: r.timestamp,
+    userPrompt: r.userPrompt,
+  }));
+  const allBlocks = groupActivitiesIntoBlocks(activities, config.blockGapMinutes);
+  return allBlocks.filter(
+    (b) => !db.hasTimelineCoverage(b.date, b.project, b.startTime, b.endTime),
+  );
+}
+
+export async function runScanAndSummarize(
+  db: WorklogDatabase,
+  options: PipelineOptions = {},
+): Promise<PipelineResult> {
+  const scanRes = await runScanOnly(db, options);
+
+  if (scanRes.pendingBlocks.length === 0) {
+    return {
+      rawCount: scanRes.rawCount,
+      blockCount: scanRes.totalBlockCount,
+      skippedBlockCount: scanRes.skippedBlockCount,
+      insertedItems: [],
+      usedLlm: false,
+      botNotified: false,
+      botMessage:
+        scanRes.skippedBlockCount > 0
+          ? `所有 ${scanRes.skippedBlockCount} 个时间块均已整理，已跳过 LLM 调用`
+          : '没有发现新的对话记录',
+    };
+  }
+
+  const analyzeRes = await runAnalyzeBlocks(db, scanRes.pendingBlocks, {
+    notifyBot: options.notifyBot,
+  });
+
+  return {
+    rawCount: scanRes.rawCount,
+    blockCount: scanRes.pendingBlocks.length,
+    skippedBlockCount: scanRes.skippedBlockCount,
+    insertedItems: analyzeRes.insertedItems,
+    usedLlm: analyzeRes.usedLlm,
+    botNotified: analyzeRes.botNotified,
+    botMessage: analyzeRes.botMessage,
   };
 }
 
@@ -192,7 +321,6 @@ export async function runDailyReport(
   db: WorklogDatabase,
   options: { date?: string; notify?: boolean } = {},
 ): Promise<DailyReportResult> {
-  // 1. 先做一次增量扫描，确保当天最新对话已入库
   await runScanAndSummarize(db, { notifyBot: false });
 
   const targetDate = options.date || getTodayLocalDate();

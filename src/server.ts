@@ -5,7 +5,13 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { config } from './config.js';
 import { WorklogDatabase } from './db/sqlite.js';
-import { runDailyReport, runScanAndSummarize } from './services/pipeline.js';
+import {
+  getJobStatus,
+  getPendingBlocksFromDb,
+  runDailyReport,
+  runScanOnly,
+  triggerAsyncAnalyze,
+} from './services/pipeline.js';
 import { reportToFeishuBitable } from './integrations/feishu-bitable.js';
 import { sendFeishuBotReminder } from './integrations/feishu-bot.js';
 import { startCronScheduler } from './cron/scheduler.js';
@@ -51,17 +57,62 @@ app.get('/api/raw', (c) => {
   return c.json({ items });
 });
 
+app.get('/api/status', (c) => {
+  return c.json(getJobStatus());
+});
+
 app.post('/api/scan', async (c) => {
   try {
     const body = (await c.req.json().catch(() => ({}))) as {
       lookbackHours?: number;
       notifyBot?: boolean;
+      autoAnalyze?: boolean;
     };
-    const result = await runScanAndSummarize(db, {
+    const scanRes = await runScanOnly(db, {
       lookbackHours: body.lookbackHours,
+    });
+
+    let analyzeJob = { started: false, jobId: 0, blocksCount: 0 };
+    if (body.autoAnalyze !== false && scanRes.pendingBlocks.length > 0) {
+      analyzeJob = triggerAsyncAnalyze(db, scanRes.pendingBlocks, {
+        notifyBot: body.notifyBot ?? false,
+      });
+    }
+
+    return c.json({
+      rawCount: scanRes.rawCount,
+      newRawInserted: scanRes.newRawInserted,
+      totalBlockCount: scanRes.totalBlockCount,
+      skippedBlockCount: scanRes.skippedBlockCount,
+      pendingCount: scanRes.pendingBlocks.length,
+      analyzeStarted: analyzeJob.started,
+      jobId: analyzeJob.jobId,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: msg }, 500);
+  }
+});
+
+app.post('/api/analyze', async (c) => {
+  try {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      date?: string;
+      notifyBot?: boolean;
+    };
+    const pendingBlocks = getPendingBlocksFromDb(db, body.date || undefined);
+    if (pendingBlocks.length === 0) {
+      return c.json({ started: false, blocksCount: 0, message: '没有待分析的时间块' });
+    }
+    const job = triggerAsyncAnalyze(db, pendingBlocks, {
       notifyBot: body.notifyBot ?? false,
     });
-    return c.json(result);
+    return c.json({
+      ...job,
+      message: job.started
+        ? `已启动异步 LLM 分析（共 ${job.blocksCount} 个时间块）`
+        : '已有 LLM 分析任务正在运行中',
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return c.json({ error: msg }, 500);

@@ -208,6 +208,46 @@
       color: #e0e7ff;
     }
 
+    /* Loading / Progress Bar */
+    .progress-banner {
+      display: none;
+      margin-bottom: 18px;
+      padding: 12px 16px;
+      border-radius: 12px;
+      background: rgba(15, 23, 42, 0.88);
+      border: 1px solid rgba(99, 102, 241, 0.4);
+      box-shadow: 0 8px 24px rgba(99, 102, 241, 0.12);
+    }
+    .progress-banner.show { display: block; }
+    .progress-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+      font-weight: 600;
+      color: #e0e7ff;
+      margin-bottom: 8px;
+    }
+    .progress-track {
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.16);
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 42%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--accent), var(--accent-2), var(--accent));
+      background-size: 200% 100%;
+      animation: loadingSlide 1.3s ease-in-out infinite;
+    }
+    @keyframes loadingSlide {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(300%); }
+    }
+
     /* Gantt Chart */
     .gantt-card {
       background: var(--card);
@@ -582,10 +622,19 @@
         <button class="sub-btn" id="sub-list" onclick="switchBMode('list')">📜 时间轴</button>
       </div>
       <div style="flex:1;"></div>
-      <button class="btn" onclick="scanLogs('incremental')">增量扫描</button>
-      <button class="btn primary" onclick="scanLogs('today')">扫描今天</button>
-      <button class="btn" onclick="scanLogs('7d')" title="自动跳过已整理块，不重复消耗 Token">补扫近 7 天</button>
+      <button class="btn" id="btn-scan-inc" onclick="scanLogs('incremental')">增量扫描</button>
+      <button class="btn primary" id="btn-scan-today" onclick="scanLogs('today')">扫描今天</button>
+      <button class="btn" id="btn-scan-7d" onclick="scanLogs('7d')" title="自动跳过已整理块，不重复消耗 Token">补扫近 7 天</button>
+      <button class="btn" id="btn-analyze" onclick="triggerAnalyze()">异步 LLM 整理</button>
       <button class="btn" onclick="sendDailyReport()">生成今日日报并推送</button>
+    </div>
+
+    <div class="progress-banner" id="progress-banner">
+      <div class="progress-head">
+        <span id="progress-text">正在处理...</span>
+        <span style="font-size:12px; color:var(--muted);" id="progress-sub">后台异步执行中，可继续浏览 A 面</span>
+      </div>
+      <div class="progress-track"><div class="progress-fill"></div></div>
     </div>
 
     <div id="view-b"></div>
@@ -925,8 +974,64 @@
       await patchItem(id, { selected });
     }
 
+    let statusPollTimer = null;
+    let wasAnalyzeRunning = false;
+
+    function setProgressBar(show, text = '', sub = '') {
+      const banner = document.getElementById('progress-banner');
+      banner.classList.toggle('show', show);
+      if (text) document.getElementById('progress-text').textContent = text;
+      if (sub) document.getElementById('progress-sub').textContent = sub;
+    }
+
+    function setScanButtonsDisabled(disabled) {
+      for (const id of ['btn-scan-inc', 'btn-scan-today', 'btn-scan-7d']) {
+        const el = document.getElementById(id);
+        if (el) el.disabled = disabled;
+      }
+    }
+
+    async function pollJobStatus() {
+      try {
+        const res = await fetch('/api/status');
+        const st = await res.json();
+        if (st.scanRunning) {
+          setProgressBar(true, '🔍 正在扫描本地 Claude Code / Orca / Git 记录...', '扫描完成后 A 面将立即更新');
+        } else if (st.analyzeRunning) {
+          wasAnalyzeRunning = true;
+          setProgressBar(true, `🧠 LLM 正在异步整理 ${st.analyzeBlocksCount} 个时间块...`, '完成后会自动通知并刷新 B 面');
+        } else {
+          if (wasAnalyzeRunning) {
+            wasAnalyzeRunning = false;
+            setProgressBar(false);
+            if (st.lastError) {
+              showToast(st.lastMessage || 'LLM 整理失败', true);
+            } else {
+              showToast(`✅ ${st.lastMessage || 'LLM 异步整理完成'}`);
+            }
+            refreshActiveView();
+          } else {
+            setProgressBar(false);
+          }
+          if (statusPollTimer) {
+            clearInterval(statusPollTimer);
+            statusPollTimer = null;
+          }
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+    }
+
+    function ensureStatusPolling() {
+      if (statusPollTimer) return;
+      statusPollTimer = setInterval(pollJobStatus, 1500);
+      pollJobStatus();
+    }
+
     async function scanLogs(mode) {
-      showToast('正在扫描 Claude Code / Orca / Git...');
+      setScanButtonsDisabled(true);
+      setProgressBar(true, '🔍 正在扫描 Claude Code / Orca / Git...', 'A 面原始记录扫描中');
       let payload = {};
       if (mode === '7d') {
         payload = { lookbackHours: 168 };
@@ -937,19 +1042,51 @@
         payload = { lookbackHours: hoursSinceMidnight };
       }
 
-      const res = await fetch('/api/scan', {
+      try {
+        const res = await fetch('/api/scan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setProgressBar(false);
+          showToast(data.error || '扫描失败', true);
+          return;
+        }
+
+        const skipMsg = data.skippedBlockCount ? `（跳过 ${data.skippedBlockCount} 个已整理块）` : '';
+        if (data.analyzeStarted) {
+          showToast(`扫描完成：提取 ${data.rawCount} 条，已启动后台 LLM 整理 ${data.pendingCount} 个块${skipMsg}`);
+          wasAnalyzeRunning = true;
+          ensureStatusPolling();
+        } else {
+          setProgressBar(false);
+          showToast(`扫描完成：提取 ${data.rawCount} 条，暂无新增待整理块${skipMsg}`);
+        }
+        refreshActiveView();
+      } finally {
+        setScanButtonsDisabled(false);
+      }
+    }
+
+    async function triggerAnalyze() {
+      const date = document.getElementById('date-filter').value;
+      const res = await fetch('/api/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ date }),
       });
       const data = await res.json();
       if (!res.ok) {
-        showToast(data.error || '扫描失败', true);
+        showToast(data.error || '启动失败', true);
         return;
       }
-      const skipMsg = data.skippedBlockCount ? `，跳过 ${data.skippedBlockCount} 个已整理块` : '';
-      showToast(`扫描完成：提取 ${data.rawCount} 条，新增 ${data.insertedItems.length} 个节点${skipMsg}`);
-      refreshActiveView();
+      showToast(data.message || '已触发异步分析');
+      if (data.started) {
+        wasAnalyzeRunning = true;
+        ensureStatusPolling();
+      }
     }
 
     async function patchItem(id, patch) {
@@ -1022,6 +1159,7 @@
 
     loadHealth();
     refreshActiveView();
+    pollJobStatus();
   </script>
 </body>
 </html>
