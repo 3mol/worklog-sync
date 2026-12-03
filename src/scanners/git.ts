@@ -100,10 +100,14 @@ export class GitScanner implements AgentScanner {
 
   async scan(sinceTimestamp: number): Promise<ScanResult> {
     if (this.scanDirs.length === 0) {
+      console.log('[git-scanner] GIT_SCAN_DIRS 未配置，跳过 Git 扫描');
       return { activities: [], blocks: [], latestTimestamp: null };
     }
 
     const repos = findGitRepos(this.scanDirs);
+    console.log(
+      `[git-scanner] 扫描目录: [${this.scanDirs.join(', ')}] | 作者过滤: [${this.authors.length ? this.authors.join(', ') : '全部'}] | 发现仓库(${repos.length}): ${repos.length ? repos.join(', ') : '无'}`,
+    );
     if (repos.length === 0) {
       return { activities: [], blocks: [], latestTimestamp: null };
     }
@@ -168,6 +172,7 @@ export class GitScanner implements AgentScanner {
       }
     }
 
+    console.log(`[git-scanner] 匹配提交数: ${activities.length} 条`);
     const blocks = groupActivitiesIntoBlocks(activities, this.blockGapMinutes);
     return { activities, blocks, latestTimestamp };
   }

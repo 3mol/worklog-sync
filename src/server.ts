@@ -65,19 +65,10 @@ app.post('/api/scan', async (c) => {
   try {
     const body = (await c.req.json().catch(() => ({}))) as {
       lookbackHours?: number;
-      notifyBot?: boolean;
-      autoAnalyze?: boolean;
     };
     const scanRes = await runScanOnly(db, {
       lookbackHours: body.lookbackHours,
     });
-
-    let analyzeJob = { started: false, jobId: 0, blocksCount: 0 };
-    if (body.autoAnalyze !== false && scanRes.pendingBlocks.length > 0) {
-      analyzeJob = triggerAsyncAnalyze(db, scanRes.pendingBlocks, {
-        notifyBot: body.notifyBot ?? false,
-      });
-    }
 
     return c.json({
       rawCount: scanRes.rawCount,
@@ -85,8 +76,6 @@ app.post('/api/scan', async (c) => {
       totalBlockCount: scanRes.totalBlockCount,
       skippedBlockCount: scanRes.skippedBlockCount,
       pendingCount: scanRes.pendingBlocks.length,
-      analyzeStarted: analyzeJob.started,
-      jobId: analyzeJob.jobId,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -97,12 +86,25 @@ app.post('/api/scan', async (c) => {
 app.post('/api/analyze', async (c) => {
   try {
     const body = (await c.req.json().catch(() => ({}))) as {
+      range?: 'today' | '7d';
       date?: string;
       notifyBot?: boolean;
     };
-    const pendingBlocks = getPendingBlocksFromDb(db, body.date || undefined);
+
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+
+    const pendingBlocks =
+      body.range === '7d'
+        ? getPendingBlocksFromDb(db, { lookbackHours: 168 })
+        : getPendingBlocksFromDb(db, { date: body.date || todayStr });
+
     if (pendingBlocks.length === 0) {
-      return c.json({ started: false, blocksCount: 0, message: '没有待分析的时间块' });
+      return c.json({
+        started: false,
+        blocksCount: 0,
+        message: '没有待分析的新时间块（已全部整理或暂无原始会话，请先扫描）',
+      });
     }
     const job = triggerAsyncAnalyze(db, pendingBlocks, {
       notifyBot: body.notifyBot ?? false,

@@ -248,6 +248,41 @@
       100% { transform: translateX(300%); }
     }
 
+    /* Dropdown Buttons */
+    .dropdown {
+      position: relative;
+      display: inline-block;
+    }
+    .dropdown-menu {
+      position: absolute;
+      top: calc(100% + 6px);
+      right: 0;
+      min-width: 148px;
+      padding: 5px;
+      border-radius: 10px;
+      background: rgba(15, 23, 42, 0.96);
+      border: 1px solid var(--border-strong);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(12px);
+      z-index: 40;
+      display: none;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .dropdown-menu.open { display: flex; }
+    .dropdown-item {
+      border: none;
+      background: transparent;
+      color: var(--text);
+      text-align: left;
+      padding: 8px 10px;
+      border-radius: 7px;
+      font-size: 13px;
+      cursor: pointer;
+      transition: background 0.12s;
+    }
+    .dropdown-item:hover { background: rgba(99, 102, 241, 0.25); }
+
     /* Gantt Chart */
     .gantt-card {
       background: var(--card);
@@ -622,10 +657,20 @@
         <button class="sub-btn" id="sub-list" onclick="switchBMode('list')">📜 时间轴</button>
       </div>
       <div style="flex:1;"></div>
-      <button class="btn" id="btn-scan-inc" onclick="scanLogs('incremental')">增量扫描</button>
-      <button class="btn primary" id="btn-scan-today" onclick="scanLogs('today')">扫描今天</button>
-      <button class="btn" id="btn-scan-7d" onclick="scanLogs('7d')" title="自动跳过已整理块，不重复消耗 Token">补扫近 7 天</button>
-      <button class="btn" id="btn-analyze" onclick="triggerAnalyze()">异步 LLM 整理</button>
+      <div class="dropdown">
+        <button class="btn" id="btn-scan-menu" onclick="toggleMenu('scan-menu', event)">🔍 扫描 ▾</button>
+        <div class="dropdown-menu" id="scan-menu">
+          <button class="dropdown-item" onclick="closeMenus(); scanLogs('today')">扫描今天</button>
+          <button class="dropdown-item" onclick="closeMenus(); scanLogs('7d')">扫描 7 天</button>
+        </div>
+      </div>
+      <div class="dropdown">
+        <button class="btn primary" id="btn-analyze-menu" onclick="toggleMenu('analyze-menu', event)">🧠 分析 ▾</button>
+        <div class="dropdown-menu" id="analyze-menu">
+          <button class="dropdown-item" onclick="closeMenus(); triggerAnalyze('today')">分析今天</button>
+          <button class="dropdown-item" onclick="closeMenus(); triggerAnalyze('7d')">分析 7 天</button>
+        </div>
+      </div>
       <button class="btn" onclick="sendDailyReport()">生成今日日报并推送</button>
     </div>
 
@@ -984,11 +1029,25 @@
       if (sub) document.getElementById('progress-sub').textContent = sub;
     }
 
-    function setScanButtonsDisabled(disabled) {
-      for (const id of ['btn-scan-inc', 'btn-scan-today', 'btn-scan-7d']) {
-        const el = document.getElementById(id);
-        if (el) el.disabled = disabled;
+    function toggleMenu(id, ev) {
+      ev.stopPropagation();
+      const target = document.getElementById(id);
+      const isOpen = target.classList.contains('open');
+      closeMenus();
+      if (!isOpen) target.classList.add('open');
+    }
+
+    function closeMenus() {
+      for (const el of document.querySelectorAll('.dropdown-menu.open')) {
+        el.classList.remove('open');
       }
+    }
+
+    document.addEventListener('click', closeMenus);
+
+    function setScanButtonsDisabled(disabled) {
+      const el = document.getElementById('btn-scan-menu');
+      if (el) el.disabled = disabled;
     }
 
     async function pollJobStatus() {
@@ -1055,27 +1114,21 @@
           return;
         }
 
-        const skipMsg = data.skippedBlockCount ? `（跳过 ${data.skippedBlockCount} 个已整理块）` : '';
-        if (data.analyzeStarted) {
-          showToast(`扫描完成：提取 ${data.rawCount} 条，已启动后台 LLM 整理 ${data.pendingCount} 个块${skipMsg}`);
-          wasAnalyzeRunning = true;
-          ensureStatusPolling();
-        } else {
-          setProgressBar(false);
-          showToast(`扫描完成：提取 ${data.rawCount} 条，暂无新增待整理块${skipMsg}`);
-        }
+        const skipMsg = data.skippedBlockCount ? `，其中 ${data.skippedBlockCount} 个块已整理` : '';
+        showToast(`扫描完成（0 Token）：提取 ${data.rawCount} 条原始记录，待分析 ${data.pendingCount} 个块${skipMsg}`);
+        setProgressBar(false);
         refreshActiveView();
       } finally {
         setScanButtonsDisabled(false);
       }
     }
 
-    async function triggerAnalyze() {
+    async function triggerAnalyze(range) {
       const date = document.getElementById('date-filter').value;
       const res = await fetch('/api/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ date }),
+        body: JSON.stringify({ range, date }),
       });
       const data = await res.json();
       if (!res.ok) {

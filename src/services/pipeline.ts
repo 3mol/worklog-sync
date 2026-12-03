@@ -248,10 +248,16 @@ export function triggerAsyncAnalyze(
 
 export function getPendingBlocksFromDb(
   db: WorklogDatabase,
-  date?: string,
+  options: { date?: string; lookbackHours?: number } = {},
 ): ActivityBlock[] {
-  const raw = db.listRawActivities(date);
-  const activities: RawActivity[] = raw.map((r) => ({
+  const raw = db.listRawActivities(options.date);
+  const cutoff =
+    typeof options.lookbackHours === 'number' && options.lookbackHours > 0
+      ? Date.now() - options.lookbackHours * 3600 * 1000
+      : 0;
+
+  const filtered = cutoff > 0 ? raw.filter((r) => r.timestamp >= cutoff) : raw;
+  const activities: RawActivity[] = filtered.map((r) => ({
     source: r.source,
     sessionId: r.sessionId,
     project: r.project,
