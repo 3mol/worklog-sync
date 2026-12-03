@@ -61,7 +61,8 @@ function findGitRepos(roots: string[], maxDepth = 2): string[] {
         seenCommonDirs.add(key);
         repos.push(dir);
       }
-      return;
+      // If the configured root itself accidentally has a .git (depth === 0), keep scanning subdirs
+      if (depth > 0) return;
     }
 
     if (depth >= maxDepth) return;
