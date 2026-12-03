@@ -25,6 +25,7 @@ export interface PipelineOptions {
 export interface PipelineResult {
   rawCount: number;
   blockCount: number;
+  skippedBlockCount: number;
   insertedItems: TimelineItem[];
   usedLlm: boolean;
   botNotified: boolean;
@@ -104,6 +105,7 @@ export async function runScanAndSummarize(
     return {
       rawCount: 0,
       blockCount: 0,
+      skippedBlockCount: 0,
       insertedItems: [],
       usedLlm: false,
       botNotified: false,
@@ -113,7 +115,28 @@ export async function runScanAndSummarize(
 
   db.insertRawActivities(dedupedActivities);
 
-  const { items: summarized, usedLlm } = await summarizeBlocks(allBlocks, {
+  // Skip blocks already covered in timeline_items to avoid wasting LLM tokens
+  const pendingBlocks = allBlocks.filter(
+    (b) => !db.hasTimelineCoverage(b.date, b.project, b.startTime, b.endTime),
+  );
+  const skippedBlockCount = allBlocks.length - pendingBlocks.length;
+
+  if (pendingBlocks.length === 0) {
+    for (const cursor of pendingCursors) {
+      db.setCursor(cursor.key, cursor.ts);
+    }
+    return {
+      rawCount: totalRawCount,
+      blockCount: allBlocks.length,
+      skippedBlockCount,
+      insertedItems: [],
+      usedLlm: false,
+      botNotified: false,
+      botMessage: `所有 ${skippedBlockCount} 个时间块均已整理，已跳过 LLM 调用`,
+    };
+  }
+
+  const { items: summarized, usedLlm } = await summarizeBlocks(pendingBlocks, {
     apiKey: config.openaiApiKey,
     baseUrl: config.openaiBaseUrl,
     model: config.openaiModel,
@@ -140,7 +163,8 @@ export async function runScanAndSummarize(
 
   return {
     rawCount: totalRawCount,
-    blockCount: allBlocks.length,
+    blockCount: pendingBlocks.length,
+    skippedBlockCount,
     insertedItems,
     usedLlm,
     botNotified,

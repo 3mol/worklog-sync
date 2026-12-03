@@ -582,8 +582,9 @@
         <button class="sub-btn" id="sub-list" onclick="switchBMode('list')">📜 时间轴</button>
       </div>
       <div style="flex:1;"></div>
-      <button class="btn" onclick="scanLogs(false)">增量扫描</button>
-      <button class="btn primary" onclick="scanLogs(true)">回溯近 7 天</button>
+      <button class="btn" onclick="scanLogs('incremental')">增量扫描</button>
+      <button class="btn primary" onclick="scanLogs('today')">扫描今天</button>
+      <button class="btn" onclick="scanLogs('7d')" title="自动跳过已整理块，不重复消耗 Token">补扫近 7 天</button>
       <button class="btn" onclick="sendDailyReport()">生成今日日报并推送</button>
     </div>
 
@@ -924,19 +925,30 @@
       await patchItem(id, { selected });
     }
 
-    async function scanLogs(backfill) {
-      showToast('正在扫描 Claude Code 与 Orca 日志...');
+    async function scanLogs(mode) {
+      showToast('正在扫描 Claude Code / Orca / Git...');
+      let payload = {};
+      if (mode === '7d') {
+        payload = { lookbackHours: 168 };
+      } else if (mode === 'today') {
+        const now = new Date();
+        const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+        const hoursSinceMidnight = Math.max(1, Math.ceil((Date.now() - startOfDay) / 3600000));
+        payload = { lookbackHours: hoursSinceMidnight };
+      }
+
       const res = await fetch('/api/scan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(backfill ? { lookbackHours: 168 } : {}),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!res.ok) {
         showToast(data.error || '扫描失败', true);
         return;
       }
-      showToast(`扫描完成：提取 ${data.rawCount} 条对话，生成 ${data.insertedItems.length} 个时间轴节点`);
+      const skipMsg = data.skippedBlockCount ? `，跳过 ${data.skippedBlockCount} 个已整理块` : '';
+      showToast(`扫描完成：提取 ${data.rawCount} 条，新增 ${data.insertedItems.length} 个节点${skipMsg}`);
       refreshActiveView();
     }
 

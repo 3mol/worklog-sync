@@ -314,6 +314,20 @@ export class WorklogDatabase {
     return Number(res.changes) > 0;
   }
 
+  hasTimelineCoverage(
+    date: string,
+    project: string,
+    startTime: string,
+    endTime: string,
+  ): boolean {
+    const stmt = this.db.prepare(`
+      SELECT 1 FROM timeline_items
+      WHERE date = ? AND project = ? AND start_time <= ? AND end_time >= ?
+      LIMIT 1
+    `);
+    return Boolean(stmt.get(date, project, startTime, endTime));
+  }
+
   markItemsReported(records: Array<{ id: number; feishuRecordId: string | null }>): void {
     const now = Date.now();
     const stmt = this.db.prepare(`
