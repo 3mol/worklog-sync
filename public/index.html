@@ -184,6 +184,147 @@
     .day-date { font-size: 13px; font-weight: 700; color: var(--text); }
     .day-meta { font-size: 12px; color: var(--muted); }
 
+    /* B-Side Sub-mode Switch */
+    .sub-switch {
+      display: inline-flex;
+      padding: 3px;
+      border-radius: 9px;
+      background: rgba(7, 11, 20, 0.7);
+      border: 1px solid var(--border);
+    }
+    .sub-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 5px 11px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .sub-btn.active {
+      background: rgba(99, 102, 241, 0.28);
+      color: #e0e7ff;
+    }
+
+    /* Gantt Chart */
+    .gantt-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      backdrop-filter: blur(10px);
+      overflow-x: auto;
+    }
+    .gantt-grid {
+      min-width: 680px;
+    }
+    .gantt-axis {
+      display: grid;
+      grid-template-columns: 170px 1fr;
+      margin-bottom: 10px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+    .gantt-axis-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      padding-right: 12px;
+    }
+    .gantt-ticks {
+      position: relative;
+      height: 20px;
+    }
+    .gantt-tick {
+      position: absolute;
+      top: 0;
+      transform: translateX(-50%);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--dim);
+    }
+    .gantt-lane {
+      display: grid;
+      grid-template-columns: 170px 1fr;
+      align-items: center;
+      min-height: 44px;
+      border-bottom: 1px dashed rgba(148, 163, 184, 0.1);
+    }
+    .gantt-lane:last-child { border-bottom: none; }
+    .gantt-lane-name {
+      padding-right: 12px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #e2e8f0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .gantt-lane-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+    .gantt-track {
+      position: relative;
+      height: 36px;
+      background: rgba(7, 11, 20, 0.35);
+      border-radius: 8px;
+    }
+    .gantt-gridline {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 1px;
+      background: rgba(148, 163, 184, 0.08);
+      pointer-events: none;
+    }
+    .gantt-bar {
+      position: absolute;
+      top: 5px;
+      height: 26px;
+      min-width: 18px;
+      border-radius: 7px;
+      padding: 0 8px;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #fff;
+      cursor: pointer;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
+      transition: transform 0.12s ease, box-shadow 0.12s ease;
+    }
+    .gantt-bar:hover {
+      transform: translateY(-1px);
+      z-index: 4;
+      box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+    }
+    .gantt-bar.active-bar {
+      outline: 2px solid #f8fafc;
+      z-index: 5;
+    }
+    .gantt-bar.reported {
+      opacity: 0.72;
+      border-color: rgba(16, 185, 129, 0.75);
+    }
+    .gantt-inspector {
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+    }
+
     /* B-Side: Vertical Timeline */
     .tl-list {
       position: relative;
@@ -436,6 +577,10 @@
       <input type="date" id="date-filter" onchange="refreshActiveView()" />
       <button class="btn" onclick="clearDateFilter()">全部</button>
       <input type="text" id="keyword-filter" placeholder="搜索项目或内容..." oninput="renderActiveView()" style="min-width:180px;" />
+      <div class="sub-switch" id="b-sub-switch">
+        <button class="sub-btn active" id="sub-gantt" onclick="switchBMode('gantt')">📊 甘特图</button>
+        <button class="sub-btn" id="sub-list" onclick="switchBMode('list')">📜 时间轴</button>
+      </div>
       <div style="flex:1;"></div>
       <button class="btn" onclick="scanLogs(false)">增量扫描</button>
       <button class="btn primary" onclick="scanLogs(true)">回溯近 7 天</button>
@@ -456,6 +601,8 @@
 
   <script>
     let activeSide = 'B';
+    let bMode = 'gantt';
+    let selectedGanttItemId = null;
     let timelineItems = [];
     let rawItems = [];
 
@@ -487,8 +634,16 @@
       document.getElementById('tab-a').classList.toggle('active', side === 'A');
       document.getElementById('view-b').style.display = side === 'B' ? 'block' : 'none';
       document.getElementById('view-a').style.display = side === 'A' ? 'block' : 'none';
+      document.getElementById('b-sub-switch').style.display = side === 'B' ? 'inline-flex' : 'none';
       document.getElementById('bottom-bar').classList.toggle('hidden', side !== 'B');
       refreshActiveView();
+    }
+
+    function switchBMode(mode) {
+      bMode = mode;
+      document.getElementById('sub-gantt').classList.toggle('active', mode === 'gantt');
+      document.getElementById('sub-list').classList.toggle('active', mode === 'list');
+      renderActiveView();
     }
 
     async function loadHealth() {
@@ -528,6 +683,60 @@
       }
     }
 
+    function timeToMinutes(hhmm) {
+      const [h, m] = String(hhmm || '00:00').split(':').map(Number);
+      if (!Number.isFinite(h) || !Number.isFinite(m)) return 0;
+      return h * 60 + m;
+    }
+
+    function getCategoryColor(cat) {
+      const c = String(cat || '');
+      if (c.includes('功能') || c.includes('开发')) return 'linear-gradient(135deg, #6366f1, #4f46e5)';
+      if (c.includes('Bug') || c.includes('修复')) return 'linear-gradient(135deg, #f43f5e, #e11d48)';
+      if (c.includes('调研') || c.includes('方案')) return 'linear-gradient(135deg, #06b6d4, #0891b2)';
+      if (c.includes('重构') || c.includes('优化')) return 'linear-gradient(135deg, #a855f7, #7e22ce)';
+      if (c.includes('运维') || c.includes('配置')) return 'linear-gradient(135deg, #f59e0b, #d97706)';
+      return 'linear-gradient(135deg, #3b82f6, #2563eb)';
+    }
+
+    function getProjectDotColor(project) {
+      const palette = ['#818cf8', '#22d3ee', '#34d399', '#f472b6', '#fbbf24', '#a78bfa'];
+      let hash = 0;
+      for (const ch of String(project || '')) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+      return palette[hash % palette.length];
+    }
+
+    function selectGanttItem(id) {
+      selectedGanttItemId = selectedGanttItemId === id ? null : id;
+      renderActiveView();
+    }
+
+    function renderItemEditorCard(item) {
+      const isReported = item.status === 'reported';
+      const extraProjects = (item.touchedProjects || []).filter(p => p && p !== item.project);
+      return `
+        <div class="tl-card">
+          <div class="tl-card-top">
+            <input type="checkbox" class="tl-check" ${item.selected ? 'checked' : ''} ${isReported ? 'disabled' : ''}
+              onchange="toggleSelect(${item.id}, this.checked)" />
+            <span class="pill">${item.startTime} - ${item.endTime}</span>
+            <input type="text" class="proj-input" value="${escapeHtml(item.project)}"
+              onchange="patchItem(${item.id}, { project: this.value })" ${isReported ? 'disabled' : ''} />
+            <span class="pill cat">${escapeHtml(item.category)}</span>
+            ${extraProjects.length > 0 ? `<span class="pill cross" title="工具调用实际读写或调研了这些项目">🔀 跨项目: ${escapeHtml(extraProjects.join(', '))}</span>` : ''}
+            <span class="pill status-${item.status}">${isReported ? '✅ 已上报' : '📝 待确认'}</span>
+          </div>
+          <input type="text" class="title-input" value="${escapeHtml(item.title)}"
+            onchange="patchItem(${item.id}, { title: this.value })" ${isReported ? 'disabled' : ''} />
+          <textarea class="summary-input" onchange="patchItem(${item.id}, { summary: this.value })" ${isReported ? 'disabled' : ''}>${escapeHtml(item.summary)}</textarea>
+          <div class="tl-card-foot">
+            <span>来源：${escapeHtml(item.source)} · 聚合 ${item.rawCount} 条原始对话</span>
+            <button class="btn danger" onclick="deleteItem(${item.id})">删除</button>
+          </div>
+        </div>
+      `;
+    }
+
     function renderTimeline(kw) {
       const container = document.getElementById('view-b');
       const filtered = kw
@@ -550,6 +759,83 @@
         groups.get(item.date).push(item);
       }
 
+      if (bMode === 'gantt') {
+        let html = '';
+        for (const [date, items] of groups.entries()) {
+          const sortedItems = [...items].sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime));
+          const minRaw = Math.min(...sortedItems.map(i => timeToMinutes(i.startTime)));
+          const maxRaw = Math.max(...sortedItems.map(i => Math.max(timeToMinutes(i.endTime), timeToMinutes(i.startTime) + 15)));
+          const minHour = Math.max(0, Math.min(9, Math.floor(minRaw / 60)));
+          const maxHour = Math.min(24, Math.max(19, Math.ceil(maxRaw / 60)));
+          const startMin = minHour * 60;
+          const totalMin = Math.max(60, (maxHour - minHour) * 60);
+
+          const lanes = new Map();
+          for (const it of sortedItems) {
+            if (!lanes.has(it.project)) lanes.set(it.project, []);
+            lanes.get(it.project).push(it);
+          }
+
+          const stepHours = maxHour - minHour > 12 ? 2 : 1;
+          const ticks = [];
+          for (let h = minHour; h <= maxHour; h += stepHours) {
+            const pct = ((h * 60 - startMin) / totalMin) * 100;
+            ticks.push({ label: `${String(h).padStart(2, '0')}:00`, pct });
+          }
+
+          const inspectedItem = sortedItems.find(i => i.id === selectedGanttItemId) || null;
+
+          html += `
+            <section class="day-group">
+              <div class="day-header">
+                <span class="day-date">${date} · ${getWeekday(date)}</span>
+                <span class="day-meta">${lanes.size} 个项目 · ${items.length} 个节点（点击色块可编辑）</span>
+              </div>
+              <div class="gantt-card">
+                <div class="gantt-grid">
+                  <div class="gantt-axis">
+                    <div class="gantt-axis-label">项目泳道</div>
+                    <div class="gantt-ticks">
+                      ${ticks.map(t => `<span class="gantt-tick" style="left:${t.pct}%;">${t.label}</span>`).join('')}
+                    </div>
+                  </div>
+                  ${Array.from(lanes.entries()).map(([proj, laneItems]) => `
+                    <div class="gantt-lane">
+                      <div class="gantt-lane-name" title="${escapeHtml(proj)}">
+                        <span class="gantt-lane-dot" style="background:${getProjectDotColor(proj)};"></span>
+                        <span>${escapeHtml(proj)}</span>
+                      </div>
+                      <div class="gantt-track">
+                        ${ticks.map(t => `<div class="gantt-gridline" style="left:${t.pct}%;"></div>`).join('')}
+                        ${laneItems.map(it => {
+                          const s = timeToMinutes(it.startTime);
+                          const e = Math.max(timeToMinutes(it.endTime), s + 12);
+                          const leftPct = Math.max(0, Math.min(98, ((s - startMin) / totalMin) * 100));
+                          const widthPct = Math.max(1.8, Math.min(100 - leftPct, ((e - s) / totalMin) * 100));
+                          const extra = (it.touchedProjects || []).filter(p => p && p !== it.project);
+                          const tip = `${it.startTime}-${it.endTime} | ${it.title}${extra.length ? ' | 跨项目: ' + extra.join(', ') : ''}`;
+                          return `
+                            <div class="gantt-bar ${it.status} ${selectedGanttItemId === it.id ? 'active-bar' : ''}"
+                              style="left:${leftPct}%; width:${widthPct}%; background:${getCategoryColor(it.category)};"
+                              title="${escapeHtml(tip)}"
+                              onclick="selectGanttItem(${it.id})">
+                              <span>${it.status === 'reported' ? '✅ ' : ''}${escapeHtml(it.title)}</span>
+                            </div>
+                          `;
+                        }).join('')}
+                      </div>
+                    </div>
+                  `).join('')}
+                </div>
+                ${inspectedItem ? `<div class="gantt-inspector">${renderItemEditorCard(inspectedItem)}</div>` : ''}
+              </div>
+            </section>
+          `;
+        }
+        container.innerHTML = html;
+        return;
+      }
+
       let html = '';
       for (const [date, items] of groups.entries()) {
         html += `
@@ -559,37 +845,16 @@
               <span class="day-meta">共 ${items.length} 个工作节点</span>
             </div>
             <div class="tl-list">
-              ${items.map(item => {
-                const isReported = item.status === 'reported';
-                const extraProjects = (item.touchedProjects || []).filter(p => p && p !== item.project);
-                return `
-                  <div class="tl-row ${item.status} ${item.selected ? 'selected' : ''}" id="row-${item.id}">
-                    <div class="tl-time">
-                      <strong>${item.startTime}</strong>
-                      <span>至 ${item.endTime}</span>
-                    </div>
-                    <div class="tl-rail"><div class="tl-dot"></div></div>
-                    <div class="tl-card">
-                      <div class="tl-card-top">
-                        <input type="checkbox" class="tl-check" ${item.selected ? 'checked' : ''} ${isReported ? 'disabled' : ''}
-                          onchange="toggleSelect(${item.id}, this.checked)" />
-                        <input type="text" class="proj-input" value="${escapeHtml(item.project)}"
-                          onchange="patchItem(${item.id}, { project: this.value })" ${isReported ? 'disabled' : ''} />
-                        <span class="pill cat">${escapeHtml(item.category)}</span>
-                        ${extraProjects.length > 0 ? `<span class="pill cross" title="工具调用实际读写或调研了这些项目">🔀 跨项目: ${escapeHtml(extraProjects.join(', '))}</span>` : ''}
-                        <span class="pill status-${item.status}">${isReported ? '✅ 已上报' : '📝 待确认'}</span>
-                      </div>
-                      <input type="text" class="title-input" value="${escapeHtml(item.title)}"
-                        onchange="patchItem(${item.id}, { title: this.value })" ${isReported ? 'disabled' : ''} />
-                      <textarea class="summary-input" onchange="patchItem(${item.id}, { summary: this.value })" ${isReported ? 'disabled' : ''}>${escapeHtml(item.summary)}</textarea>
-                      <div class="tl-card-foot">
-                        <span>来源：${escapeHtml(item.source)} · 聚合 ${item.rawCount} 条原始对话</span>
-                        <button class="btn danger" onclick="deleteItem(${item.id})">删除</button>
-                      </div>
-                    </div>
+              ${items.map(item => `
+                <div class="tl-row ${item.status} ${item.selected ? 'selected' : ''}" id="row-${item.id}">
+                  <div class="tl-time">
+                    <strong>${item.startTime}</strong>
+                    <span>至 ${item.endTime}</span>
                   </div>
-                `;
-              }).join('')}
+                  <div class="tl-rail"><div class="tl-dot"></div></div>
+                  ${renderItemEditorCard(item)}
+                </div>
+              `).join('')}
             </div>
           </section>
         `;
