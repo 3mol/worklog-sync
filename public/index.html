@@ -34,9 +34,9 @@
       min-height: 100vh;
     }
     .container {
-      max-width: 1020px;
+      max-width: 1560px;
       margin: 0 auto;
-      padding: 28px 20px 100px;
+      padding: 28px 24px 100px;
     }
 
     /* Header & A/B Switcher */
@@ -290,19 +290,31 @@
       border-radius: 14px;
       padding: 16px;
       backdrop-filter: blur(10px);
+    }
+    .gantt-scroll {
       overflow-x: auto;
+      cursor: grab;
+      user-select: none;
+      padding-bottom: 6px;
+    }
+    .gantt-scroll.dragging {
+      cursor: grabbing;
     }
     .gantt-grid {
-      min-width: 680px;
+      min-width: 1400px;
     }
     .gantt-axis {
       display: grid;
-      grid-template-columns: 170px 1fr;
+      grid-template-columns: 190px 1fr;
       margin-bottom: 10px;
       padding-bottom: 8px;
       border-bottom: 1px solid var(--border);
     }
     .gantt-axis-label {
+      position: sticky;
+      left: 0;
+      z-index: 6;
+      background: rgba(20, 29, 46, 0.95);
       font-size: 12px;
       font-weight: 600;
       color: var(--muted);
@@ -310,25 +322,30 @@
     }
     .gantt-ticks {
       position: relative;
-      height: 20px;
+      height: 22px;
     }
     .gantt-tick {
       position: absolute;
       top: 0;
       transform: translateX(-50%);
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 11px;
-      color: var(--dim);
+      font-size: 11.5px;
+      color: var(--muted);
     }
     .gantt-lane {
       display: grid;
-      grid-template-columns: 170px 1fr;
+      grid-template-columns: 190px 1fr;
       align-items: center;
-      min-height: 44px;
+      min-height: 46px;
       border-bottom: 1px dashed rgba(148, 163, 184, 0.1);
     }
     .gantt-lane:last-child { border-bottom: none; }
     .gantt-lane-name {
+      position: sticky;
+      left: 0;
+      z-index: 6;
+      background: rgba(20, 29, 46, 0.95);
+      height: 100%;
       padding-right: 12px;
       font-size: 13px;
       font-weight: 600;
@@ -348,7 +365,6 @@
     }
     .gantt-track {
       position: relative;
-      height: 36px;
       background: rgba(7, 11, 20, 0.35);
       border-radius: 8px;
     }
@@ -357,27 +373,26 @@
       top: 0;
       bottom: 0;
       width: 1px;
-      background: rgba(148, 163, 184, 0.08);
+      background: rgba(148, 163, 184, 0.09);
       pointer-events: none;
     }
     .gantt-bar {
       position: absolute;
-      top: 5px;
-      height: 26px;
-      min-width: 18px;
+      height: 28px;
+      min-width: 130px;
       border-radius: 7px;
-      padding: 0 8px;
+      padding: 0 10px;
       display: flex;
       align-items: center;
       gap: 5px;
-      font-size: 11.5px;
+      font-size: 12px;
       font-weight: 600;
       color: #fff;
       cursor: pointer;
       overflow: hidden;
       white-space: nowrap;
       text-overflow: ellipsis;
-      border: 1px solid rgba(255, 255, 255, 0.18);
+      border: 1px solid rgba(255, 255, 255, 0.2);
       box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
       transition: transform 0.12s ease, box-shadow 0.12s ease;
     }
@@ -871,47 +886,66 @@
             lanes.get(it.project).push(it);
           }
 
-          const stepHours = maxHour - minHour > 12 ? 2 : 1;
+          const stepHours = 1;
           const ticks = [];
           for (let h = minHour; h <= maxHour; h += stepHours) {
             const pct = ((h * 60 - startMin) / totalMin) * 100;
             ticks.push({ label: `${String(h).padStart(2, '0')}:00`, pct });
           }
 
+          const pxPerHour = 170;
+          const trackWidthPx = Math.max(1200, (maxHour - minHour) * pxPerHour);
+          const gridWidthPx = 190 + trackWidthPx;
           const inspectedItem = sortedItems.find(i => i.id === selectedGanttItemId) || null;
 
           html += `
             <section class="day-group">
               <div class="day-header">
                 <span class="day-date">${date} · ${getWeekday(date)}</span>
-                <span class="day-meta">${lanes.size} 个项目 · ${items.length} 个节点（点击色块可编辑）</span>
+                <span class="day-meta">${lanes.size} 个项目 · ${items.length} 个节点（可左右拖动时间轴，点击色块可编辑）</span>
               </div>
               <div class="gantt-card">
-                <div class="gantt-grid">
+                <div class="gantt-scroll">
+                <div class="gantt-grid" style="width:${gridWidthPx}px;">
                   <div class="gantt-axis">
                     <div class="gantt-axis-label">项目泳道</div>
                     <div class="gantt-ticks">
                       ${ticks.map(t => `<span class="gantt-tick" style="left:${t.pct}%;">${t.label}</span>`).join('')}
                     </div>
                   </div>
-                  ${Array.from(lanes.entries()).map(([proj, laneItems]) => `
+                  ${Array.from(lanes.entries()).map(([proj, laneItems]) => {
+                    // Pack overlapping bars into sub-rows so min-width pills never cover each other
+                    const rowEnds = [];
+                    const placed = laneItems.map(it => {
+                      const s = timeToMinutes(it.startTime);
+                      const e = Math.max(timeToMinutes(it.endTime), s + 15);
+                      const leftPx = Math.max(0, ((s - startMin) / totalMin) * trackWidthPx);
+                      const widthPx = Math.max(136, Math.min(trackWidthPx - leftPx, ((e - s) / totalMin) * trackWidthPx));
+                      let rowIdx = rowEnds.findIndex(endPx => leftPx >= endPx + 6);
+                      if (rowIdx === -1) {
+                        rowIdx = rowEnds.length;
+                        rowEnds.push(leftPx + widthPx);
+                      } else {
+                        rowEnds[rowIdx] = leftPx + widthPx;
+                      }
+                      return { it, leftPx, widthPx, rowIdx };
+                    });
+                    const trackHeight = Math.max(38, rowEnds.length * 34 + 6);
+                    return `
                     <div class="gantt-lane">
                       <div class="gantt-lane-name" title="${escapeHtml(proj)}">
                         <span class="gantt-lane-dot" style="background:${getProjectDotColor(proj)};"></span>
                         <span>${escapeHtml(proj)}</span>
                       </div>
-                      <div class="gantt-track">
+                      <div class="gantt-track" style="height:${trackHeight}px;">
                         ${ticks.map(t => `<div class="gantt-gridline" style="left:${t.pct}%;"></div>`).join('')}
-                        ${laneItems.map(it => {
-                          const s = timeToMinutes(it.startTime);
-                          const e = Math.max(timeToMinutes(it.endTime), s + 12);
-                          const leftPct = Math.max(0, Math.min(98, ((s - startMin) / totalMin) * 100));
-                          const widthPct = Math.max(1.8, Math.min(100 - leftPct, ((e - s) / totalMin) * 100));
+                        ${placed.map(({ it, leftPx, widthPx, rowIdx }) => {
                           const extra = (it.touchedProjects || []).filter(p => p && p !== it.project);
                           const tip = `${it.startTime}-${it.endTime} | ${it.title}${extra.length ? ' | 跨项目: ' + extra.join(', ') : ''}`;
+                          const topPx = 5 + rowIdx * 34;
                           return `
                             <div class="gantt-bar ${it.status} ${selectedGanttItemId === it.id ? 'active-bar' : ''}"
-                              style="left:${leftPct}%; width:${widthPct}%; background:${getCategoryColor(it.category)};"
+                              style="left:${leftPx}px; width:${widthPx}px; top:${topPx}px; background:${getCategoryColor(it.category)};"
                               title="${escapeHtml(tip)}"
                               onclick="selectGanttItem(${it.id})">
                               <span>${it.status === 'reported' ? '✅ ' : ''}${escapeHtml(it.title)}</span>
@@ -920,7 +954,9 @@
                         }).join('')}
                       </div>
                     </div>
-                  `).join('')}
+                    `;
+                  }).join('')}
+                </div>
                 </div>
                 ${inspectedItem ? `<div class="gantt-inspector">${renderItemEditorCard(inspectedItem)}</div>` : ''}
               </div>
@@ -928,6 +964,7 @@
           `;
         }
         container.innerHTML = html;
+        bindGanttDragScroll();
         return;
       }
 
@@ -1005,6 +1042,29 @@
         `;
       }
       container.innerHTML = html;
+    }
+
+    function bindGanttDragScroll() {
+      for (const el of document.querySelectorAll('.gantt-scroll')) {
+        let isDown = false;
+        let startX = 0;
+        let scrollLeft = 0;
+        el.addEventListener('mousedown', (e) => {
+          if (e.target.closest('.gantt-bar')) return;
+          isDown = true;
+          el.classList.add('dragging');
+          startX = e.pageX - el.offsetLeft;
+          scrollLeft = el.scrollLeft;
+        });
+        el.addEventListener('mouseleave', () => { isDown = false; el.classList.remove('dragging'); });
+        el.addEventListener('mouseup', () => { isDown = false; el.classList.remove('dragging'); });
+        el.addEventListener('mousemove', (e) => {
+          if (!isDown) return;
+          e.preventDefault();
+          const x = e.pageX - el.offsetLeft;
+          el.scrollLeft = scrollLeft - (x - startX);
+        });
+      }
     }
 
     function clearDateFilter() {
