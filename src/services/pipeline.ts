@@ -368,9 +368,17 @@ export async function runDailyReport(
   db: WorklogDatabase,
   options: { date?: string; notify?: boolean } = {},
 ): Promise<DailyReportResult> {
-  await runScanAndSummarize(db, { notifyBot: false });
-
   const targetDate = options.date || getTodayLocalDate();
+
+  // 1. 先做一次增量扫描（采集最新 A 面记录）
+  await runScanOnly(db);
+
+  // 2. 查出目标日期所有尚未生成 B 面节点的时间块，补齐 B 面数据
+  const pendingBlocks = getPendingBlocksFromDb(db, { date: targetDate });
+  if (pendingBlocks.length > 0) {
+    await runAnalyzeBlocks(db, pendingBlocks, { notifyBot: false });
+  }
+
   const todayItems = db
     .listTimelineItems(targetDate)
     .filter((item) => item.status !== 'ignored')
