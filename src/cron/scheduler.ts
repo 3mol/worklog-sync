@@ -1,23 +1,39 @@
 import cron from 'node-cron';
 import { config } from '../config.js';
 import type { WorklogDatabase } from '../db/sqlite.js';
-import { runDailyReport, runScanAndSummarize } from '../services/pipeline.js';
+import {
+  runDailyReport,
+  runScanAndSummarize,
+  runScanOnly,
+} from '../services/pipeline.js';
 
 export function startCronScheduler(db: WorklogDatabase): void {
-  if (config.cronSchedule) {
-    if (!cron.validate(config.cronSchedule)) {
-      console.warn(`[cron] 无效的 CRON_SCHEDULE 表达式: "${config.cronSchedule}"`);
+  const scanCron = config.cronSchedule.trim();
+  if (scanCron && scanCron.toLowerCase() !== 'off') {
+    if (!cron.validate(scanCron)) {
+      console.warn(`[cron] 无效的 CRON_SCHEDULE 表达式: "${scanCron}"`);
     } else {
-      console.log(`[cron] 已启动定时扫描任务 (${config.cronSchedule})`);
-      cron.schedule(config.cronSchedule, async () => {
+      console.log(
+        `[cron] 已启动定时增量扫描 (${scanCron}, LLM分析=${config.cronScanAnalyze}, 群提醒=${config.cronScanNotify})`,
+      );
+      cron.schedule(scanCron, async () => {
         try {
-          console.log('[cron] 开始定时扫描与整理...');
-          const result = await runScanAndSummarize(db, { notifyBot: true });
-          console.log(
-            `[cron] 完成: 原始 ${result.rawCount} 条 -> 时间线 ${result.insertedItems.length} 条, 提醒: ${result.botMessage}`,
-          );
+          console.log('[cron] 开始定时增量扫描...');
+          if (config.cronScanAnalyze) {
+            const result = await runScanAndSummarize(db, {
+              notifyBot: config.cronScanNotify,
+            });
+            console.log(
+              `[cron] 扫描+整理完成: 原始 ${result.rawCount} 条 -> 新增节点 ${result.insertedItems.length} 条, 提醒: ${result.botMessage}`,
+            );
+          } else {
+            const scanRes = await runScanOnly(db);
+            console.log(
+              `[cron] 增量扫描完成 (0 Token): 提取 ${scanRes.rawCount} 条, 新增入库 ${scanRes.newRawInserted} 条, 待分析块 ${scanRes.pendingBlocks.length} 个`,
+            );
+          }
         } catch (err) {
-          console.error('[cron] 定时扫描任务执行失败:', err);
+          console.error('[cron] 定时增量扫描失败:', err);
         }
       });
     }

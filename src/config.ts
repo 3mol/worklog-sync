@@ -47,6 +47,8 @@ export const config = {
   feishuBitableAppToken: process.env.FEISHU_BITABLE_APP_TOKEN ?? '',
   feishuBitableTableId: process.env.FEISHU_BITABLE_TABLE_ID ?? '',
 
-  cronSchedule: process.env.CRON_SCHEDULE ?? '',
+  cronSchedule: process.env.CRON_SCHEDULE ?? '*/30 * * * *',
+  cronScanAnalyze: process.env.CRON_SCAN_ANALYZE === 'true',
+  cronScanNotify: process.env.CRON_SCAN_NOTIFY === 'true',
   dailyReportCron: process.env.DAILY_REPORT_CRON ?? '30 18 * * *',
 };
