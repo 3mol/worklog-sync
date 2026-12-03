@@ -140,6 +140,40 @@ export function isNoisePrompt(text: string): boolean {
   return false;
 }
 
+const WRITE_TOOL_NAMES = new Set([
+  'Edit',
+  'Write',
+  'MultiEdit',
+  'NotebookEdit',
+  'write_to_file',
+  'replace_file_content',
+  'multi_replace_file_content',
+]);
+
+export function extractTouchedProjectsFromToolInput(
+  toolName: unknown,
+  input: unknown,
+): string[] {
+  if (typeof toolName !== 'string' || !WRITE_TOOL_NAMES.has(toolName)) return [];
+  if (!input || typeof input !== 'object') return [];
+
+  const obj = input as Record<string, unknown>;
+  const candidates = [obj.file_path, obj.path, obj.TargetFile, obj.notebook_path];
+  const projects: string[] = [];
+
+  for (const c of candidates) {
+    if (typeof c === 'string' && path.isAbsolute(c)) {
+      const normalized = c.replace(/\\/g, '/');
+      if (normalized.includes('/.claude/') || normalized.includes('/.gemini/')) continue;
+      const proj = normalizeProjectName(path.dirname(c));
+      if (proj && proj !== 'unknown' && !projects.includes(proj)) {
+        projects.push(proj);
+      }
+    }
+  }
+  return projects;
+}
+
 function extractTextFromMessageContent(content: unknown): string {
   if (typeof content === 'string') return content.trim();
   if (!Array.isArray(content)) return '';
@@ -182,10 +216,17 @@ export function groupActivitiesIntoBlocks(
       prev.endTs = act.timestamp;
       prev.endTime = formatLocalTime(act.timestamp);
       prev.prompts.push(act.userPrompt);
+      for (const p of act.touchedProjects ?? []) {
+        if (!prev.touchedProjects.includes(p)) {
+          prev.touchedProjects.push(p);
+        }
+      }
     } else {
+      const touched = new Set<string>([act.project, ...(act.touchedProjects ?? [])]);
       blocks.push({
         source: act.source,
         project: act.project,
+        touchedProjects: [...touched],
         date,
         startTime: formatLocalTime(act.timestamp),
         endTime: formatLocalTime(act.timestamp),
@@ -279,6 +320,7 @@ export class ClaudeCodeScanner implements AgentScanner {
 
         const stream = fs.createReadStream(filePath, { encoding: 'utf-8' });
         const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+        let lastUserActivity: RawActivity | null = null;
 
         for await (const line of rl) {
           const trimmed = line.trim();
@@ -288,6 +330,27 @@ export class ClaudeCodeScanner implements AgentScanner {
           try {
             parsed = JSON.parse(trimmed) as ClaudeProjectRow;
           } catch {
+            continue;
+          }
+
+          if (parsed.type === 'assistant' && lastUserActivity && Array.isArray(parsed.message?.content)) {
+            for (const block of parsed.message.content) {
+              if (
+                block &&
+                typeof block === 'object' &&
+                (block as { type?: unknown }).type === 'tool_use'
+              ) {
+                const touched = extractTouchedProjectsFromToolInput(
+                  (block as { name?: unknown }).name,
+                  (block as { input?: unknown }).input,
+                );
+                if (touched.length > 0) {
+                  const set = new Set(lastUserActivity.touchedProjects ?? [lastUserActivity.project]);
+                  for (const p of touched) set.add(p);
+                  lastUserActivity.touchedProjects = [...set];
+                }
+              }
+            }
             continue;
           }
 
@@ -308,16 +371,19 @@ export class ClaudeCodeScanner implements AgentScanner {
             typeof parsed.cwd === 'string' && parsed.cwd ? parsed.cwd : dir.name,
           );
 
-          results.push({
+          const act: RawActivity = {
             source: this.name,
             sessionId:
               typeof parsed.sessionId === 'string'
                 ? parsed.sessionId
                 : path.basename(file.name, '.jsonl'),
             project,
+            touchedProjects: [project],
             timestamp: ts,
             userPrompt: sanitizePrompt(text),
-          });
+          };
+          results.push(act);
+          lastUserActivity = act;
         }
       }
     }

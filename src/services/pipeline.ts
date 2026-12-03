@@ -75,13 +75,21 @@ export async function runScanAndSummarize(
   }
 
   // Deduplicate identical prompts collected by both claude-code and orca/claude
-  const seen = new Set<string>();
+  const seen = new Map<string, RawActivity>();
   const dedupedActivities: RawActivity[] = [];
   for (const act of allActivities) {
     const bucket = Math.floor(act.timestamp / 15000);
     const key = `${act.project}:${bucket}:${act.userPrompt.slice(0, 64)}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const existing = seen.get(key);
+    if (existing) {
+      const merged = new Set([
+        ...(existing.touchedProjects ?? [existing.project]),
+        ...(act.touchedProjects ?? [act.project]),
+      ]);
+      existing.touchedProjects = [...merged];
+      continue;
+    }
+    seen.set(key, act);
     dedupedActivities.push(act);
   }
 

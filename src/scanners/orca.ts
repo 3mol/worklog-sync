@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  extractTouchedProjectsFromToolInput,
   groupActivitiesIntoBlocks,
   isNoisePrompt,
   normalizeProjectName,
@@ -111,29 +112,62 @@ export class OrcaScanner implements AgentScanner {
 
       const journalRows = db
         .prepare(
-          `SELECT session_id, payload_json
+          `SELECT session_id, kind, message_role, payload_json
            FROM journal_items
-           WHERE kind = 'message' AND message_role = 'user' AND payload_json IS NOT NULL`,
+           WHERE payload_json IS NOT NULL
+             AND ((kind = 'message' AND message_role = 'user') OR kind = 'tool-call')
+           ORDER BY session_id ASC, sequence ASC, ordinal ASC`,
         )
         .all() as Array<{
         session_id: string;
+        kind: string;
+        message_role: string | null;
         payload_json: string;
       }>;
 
       const activities: RawActivity[] = [];
+      let lastActBySession: { sessionId: string; act: RawActivity } | null = null;
+
       for (const row of journalRows) {
+        if (row.kind === 'tool-call') {
+          if (!lastActBySession || lastActBySession.sessionId !== row.session_id) continue;
+          try {
+            const p = JSON.parse(row.payload_json) as {
+              body?: { name?: unknown; input?: unknown };
+            };
+            const touched = extractTouchedProjectsFromToolInput(
+              p.body?.name,
+              p.body?.input,
+            );
+            if (touched.length > 0) {
+              const set = new Set(
+                lastActBySession.act.touchedProjects ?? [lastActBySession.act.project],
+              );
+              for (const proj of touched) set.add(proj);
+              lastActBySession.act.touchedProjects = [...set];
+            }
+          } catch {
+            // Ignore malformed tool-call payload
+          }
+          continue;
+        }
+
         const { timestamp, text } = parseOrcaUserPayload(row.payload_json);
         if (!timestamp || timestamp <= sinceTimestamp) continue;
         if (isNoisePrompt(text)) continue;
 
         const meta = sessionMap.get(row.session_id);
-        activities.push({
+        const project = meta?.project ?? 'orca';
+        const act: RawActivity = {
           source: meta ? `orca/${meta.provider}` : 'orca',
           sessionId: row.session_id,
-          project: meta?.project ?? 'orca',
+          project,
+          touchedProjects: [project],
           timestamp,
           userPrompt: sanitizePrompt(text),
-        });
+        };
+        activities.push(act);
+        lastActBySession = { sessionId: row.session_id, act };
       }
 
       return activities;
