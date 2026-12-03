@@ -1185,7 +1185,10 @@
           setProgressBar(true, '🔍 正在扫描本地 Claude Code / Orca / Git 记录...', '扫描完成后 A 面将立即更新');
         } else if (st.analyzeRunning) {
           wasAnalyzeRunning = true;
-          setProgressBar(true, `🧠 LLM 正在异步整理 ${st.analyzeBlocksCount} 个时间块...`, '完成后会自动通知并刷新 B 面');
+          const dayInfo = st.analyzeTotalDays > 0
+            ? `（${st.analyzeCurrentDate || ''} · 已完成 ${st.analyzeDoneDays}/${st.analyzeTotalDays} 天）`
+            : `（共 ${st.analyzeBlocksCount} 个时间块）`;
+          setProgressBar(true, `🧠 LLM 正在按天异步整理${dayInfo}`, '每完成一天会自动落库，结束后通知并刷新 B 面');
         } else {
           if (wasAnalyzeRunning) {
             wasAnalyzeRunning = false;

@@ -44,6 +44,9 @@ export interface JobStatus {
   scanRunning: boolean;
   analyzeRunning: boolean;
   analyzeBlocksCount: number;
+  analyzeTotalDays: number;
+  analyzeDoneDays: number;
+  analyzeCurrentDate: string | null;
   lastJobId: number;
   lastMessage: string;
   lastError: string | null;
@@ -55,6 +58,9 @@ const jobStatus: JobStatus = {
   scanRunning: false,
   analyzeRunning: false,
   analyzeBlocksCount: 0,
+  analyzeTotalDays: 0,
+  analyzeDoneDays: 0,
+  analyzeCurrentDate: null,
   lastJobId: 0,
   lastMessage: '',
   lastError: null,
@@ -162,7 +168,7 @@ export async function runScanOnly(
 export async function runAnalyzeBlocks(
   db: WorklogDatabase,
   pendingBlocks: ActivityBlock[],
-  options: { notifyBot?: boolean } = {},
+  options: { notifyBot?: boolean; onDayProgress?: (done: number, total: number, date: string) => void } = {},
 ): Promise<{
   insertedItems: TimelineItem[];
   usedLlm: boolean;
@@ -178,13 +184,33 @@ export async function runAnalyzeBlocks(
     };
   }
 
-  const { items: summarized, usedLlm } = await summarizeBlocks(pendingBlocks, {
-    apiKey: config.openaiApiKey,
-    baseUrl: config.openaiBaseUrl,
-    model: config.openaiModel,
-  });
+  // Group blocks by date so each LLM call processes one day at a time
+  const byDate = new Map<string, ActivityBlock[]>();
+  for (const block of pendingBlocks) {
+    const list = byDate.get(block.date) ?? [];
+    list.push(block);
+    byDate.set(block.date, list);
+  }
+  const sortedDays = [...byDate.entries()].sort(([a], [b]) => a.localeCompare(b));
 
-  const insertedItems = db.insertTimelineItems(summarized);
+  const insertedItems: TimelineItem[] = [];
+  let anyUsedLlm = false;
+
+  for (let i = 0; i < sortedDays.length; i++) {
+    const [date, dayBlocks] = sortedDays[i];
+    options.onDayProgress?.(i, sortedDays.length, date);
+
+    const { items: summarized, usedLlm } = await summarizeBlocks(dayBlocks, {
+      apiKey: config.openaiApiKey,
+      baseUrl: config.openaiBaseUrl,
+      model: config.openaiModel,
+    });
+    if (usedLlm) anyUsedLlm = true;
+
+    const inserted = db.insertTimelineItems(summarized);
+    insertedItems.push(...inserted);
+    options.onDayProgress?.(i + 1, sortedDays.length, date);
+  }
 
   let botNotified = false;
   let botMessage = '未启用群机器人推送';
@@ -201,7 +227,7 @@ export async function runAnalyzeBlocks(
 
   return {
     insertedItems,
-    usedLlm,
+    usedLlm: anyUsedLlm,
     botNotified,
     botMessage,
   };
@@ -220,19 +246,31 @@ export function triggerAsyncAnalyze(
     };
   }
 
+  const distinctDays = new Set(pendingBlocks.map((b) => b.date)).size;
   const jobId = jobStatus.lastJobId + 1;
   jobStatus.lastJobId = jobId;
   jobStatus.analyzeRunning = true;
   jobStatus.analyzeBlocksCount = pendingBlocks.length;
+  jobStatus.analyzeTotalDays = distinctDays;
+  jobStatus.analyzeDoneDays = 0;
+  jobStatus.analyzeCurrentDate = null;
   jobStatus.lastError = null;
-  jobStatus.lastMessage = `正在异步分析 ${pendingBlocks.length} 个时间块...`;
+  jobStatus.lastMessage = `正在按天异步分析（共 ${distinctDays} 天 / ${pendingBlocks.length} 个时间块）...`;
 
   void (async () => {
     try {
-      const res = await runAnalyzeBlocks(db, pendingBlocks, options);
+      const res = await runAnalyzeBlocks(db, pendingBlocks, {
+        ...options,
+        onDayProgress: (done, total, date) => {
+          jobStatus.analyzeDoneDays = done;
+          jobStatus.analyzeTotalDays = total;
+          jobStatus.analyzeCurrentDate = date;
+          jobStatus.lastMessage = `正在分析 ${date}（已完成 ${done}/${total} 天）`;
+        },
+      });
       jobStatus.lastInsertedCount = res.insertedItems.length;
       jobStatus.lastCompletedAt = Date.now();
-      jobStatus.lastMessage = `LLM 整理完成：新增 ${res.insertedItems.length} 个时间轴节点`;
+      jobStatus.lastMessage = `LLM 按天整理完成（${distinctDays} 天）：新增 ${res.insertedItems.length} 个时间轴节点`;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       jobStatus.lastError = msg;
@@ -240,6 +278,9 @@ export function triggerAsyncAnalyze(
     } finally {
       jobStatus.analyzeRunning = false;
       jobStatus.analyzeBlocksCount = 0;
+      jobStatus.analyzeTotalDays = 0;
+      jobStatus.analyzeDoneDays = 0;
+      jobStatus.analyzeCurrentDate = null;
     }
   })();
 
