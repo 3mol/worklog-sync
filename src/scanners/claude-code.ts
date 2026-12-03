@@ -140,7 +140,8 @@ export function isNoisePrompt(text: string): boolean {
   return false;
 }
 
-const WRITE_TOOL_NAMES = new Set([
+const TRACKED_FILE_TOOL_NAMES = new Set([
+  // Write / Edit tools
   'Edit',
   'Write',
   'MultiEdit',
@@ -148,17 +149,38 @@ const WRITE_TOOL_NAMES = new Set([
   'write_to_file',
   'replace_file_content',
   'multi_replace_file_content',
+  // Read / Research tools
+  'Read',
+  'Grep',
+  'Glob',
+  'LS',
+  'read_file',
+  'view_file',
+  'view_file_outline',
+  'view_code_item',
+  'grep_search',
+  'find_by_name',
+  'list_dir',
 ]);
 
 export function extractTouchedProjectsFromToolInput(
   toolName: unknown,
   input: unknown,
 ): string[] {
-  if (typeof toolName !== 'string' || !WRITE_TOOL_NAMES.has(toolName)) return [];
+  if (typeof toolName !== 'string' || !TRACKED_FILE_TOOL_NAMES.has(toolName)) return [];
   if (!input || typeof input !== 'object') return [];
 
   const obj = input as Record<string, unknown>;
-  const candidates = [obj.file_path, obj.path, obj.TargetFile, obj.notebook_path];
+  const candidates = [
+    obj.file_path,
+    obj.path,
+    obj.directory,
+    obj.TargetFile,
+    obj.notebook_path,
+    obj.SearchPath,
+    obj.SearchDirectory,
+    obj.AbsolutePath,
+  ];
   const projects: string[] = [];
 
   for (const c of candidates) {
