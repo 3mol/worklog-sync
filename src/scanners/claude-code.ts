@@ -10,6 +10,19 @@ interface ClaudeHistoryRow {
   sessionId?: unknown;
 }
 
+interface ClaudeProjectRow {
+  type?: unknown;
+  isMeta?: unknown;
+  isSidechain?: unknown;
+  timestamp?: unknown;
+  cwd?: unknown;
+  sessionId?: unknown;
+  message?: {
+    role?: unknown;
+    content?: unknown;
+  };
+}
+
 const SECRET_PATTERNS: RegExp[] = [
   /sk-[A-Za-z0-9_-]{16,}/g,
   /ghp_[A-Za-z0-9]{20,}/g,
@@ -17,12 +30,11 @@ const SECRET_PATTERNS: RegExp[] = [
   /(api[_-]?key|secret|token|password)\s*[:=]\s*['"]?[^\s'"]{8,}['"]?/gi,
 ];
 
-function sanitizePrompt(raw: string): string {
+export function sanitizePrompt(raw: string): string {
   let text = raw.trim();
   for (const pattern of SECRET_PATTERNS) {
     text = text.replace(pattern, '[REDACTED]');
   }
-  // Keep prompts concise so LLM context stays clean and cheap
   if (text.length > 500) {
     text = `${text.slice(0, 500)}...`;
   }
@@ -44,10 +56,43 @@ function formatLocalTime(ts: number): string {
   return `${hh}:${mm}`;
 }
 
-function normalizeProjectName(projectPath: string): string {
+export function normalizeProjectName(projectPath: string): string {
   if (!projectPath) return 'unknown';
   const base = path.basename(projectPath);
   return base || projectPath;
+}
+
+export function isNoisePrompt(text: string): boolean {
+  if (!text) return true;
+  if (/^\/(clear|exit|quit|help|status|compact)$/i.test(text)) return true;
+  // Ignore XML-like system/command/task wrappers injected by Claude Code or Orca
+  if (
+    text.startsWith('<command-name>') ||
+    text.startsWith('<local-command-') ||
+    text.startsWith('<task-notification>')
+  ) {
+    return true;
+  }
+  if (text.startsWith("Name this chat from the user's first request")) return true;
+  return false;
+}
+
+function extractTextFromMessageContent(content: unknown): string {
+  if (typeof content === 'string') return content.trim();
+  if (!Array.isArray(content)) return '';
+
+  const parts: string[] = [];
+  for (const block of content) {
+    if (
+      block &&
+      typeof block === 'object' &&
+      (block as { type?: unknown }).type === 'text' &&
+      typeof (block as { text?: unknown }).text === 'string'
+    ) {
+      parts.push((block as { text: string }).text.trim());
+    }
+  }
+  return parts.join('\n').trim();
 }
 
 export function groupActivitiesIntoBlocks(
@@ -66,6 +111,7 @@ export function groupActivitiesIntoBlocks(
 
     const canMerge =
       prev &&
+      prev.source === act.source &&
       prev.project === act.project &&
       prev.date === date &&
       act.timestamp - prev.endTs <= gapMs;
@@ -96,17 +142,14 @@ export class ClaudeCodeScanner implements AgentScanner {
 
   constructor(
     private readonly historyPath: string,
+    private readonly projectsDir: string,
     private readonly blockGapMinutes = 30,
   ) {}
 
-  async scan(sinceTimestamp: number): Promise<ScanResult> {
-    if (!fs.existsSync(this.historyPath)) {
-      return { activities: [], blocks: [], latestTimestamp: null };
-    }
+  private async scanHistoryFile(sinceTimestamp: number): Promise<RawActivity[]> {
+    if (!fs.existsSync(this.historyPath)) return [];
 
-    const activities: RawActivity[] = [];
-    let latestTimestamp: number | null = null;
-
+    const results: RawActivity[] = [];
     const stream = fs.createReadStream(this.historyPath, { encoding: 'utf-8' });
     const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
 
@@ -125,31 +168,127 @@ export class ClaudeCodeScanner implements AgentScanner {
       if (ts <= sinceTimestamp) continue;
 
       const display = typeof parsed.display === 'string' ? parsed.display.trim() : '';
-      if (!display) continue;
+      if (isNoisePrompt(display)) continue;
 
-      // Skip slash-only commands with no meaningful work context
-      if (/^\/(clear|exit|quit|help|status|compact)$/i.test(display)) continue;
-
-      const project = normalizeProjectName(
-        typeof parsed.project === 'string' ? parsed.project : '',
-      );
-      const sessionId =
-        typeof parsed.sessionId === 'string' ? parsed.sessionId : 'unknown';
-
-      activities.push({
+      results.push({
         source: this.name,
-        sessionId,
-        project,
+        sessionId: typeof parsed.sessionId === 'string' ? parsed.sessionId : 'unknown',
+        project: normalizeProjectName(typeof parsed.project === 'string' ? parsed.project : ''),
         timestamp: ts,
         userPrompt: sanitizePrompt(display),
       });
+    }
 
-      if (latestTimestamp === null || ts > latestTimestamp) {
-        latestTimestamp = ts;
+    return results;
+  }
+
+  private async scanProjectSessions(sinceTimestamp: number): Promise<RawActivity[]> {
+    if (!this.projectsDir || !fs.existsSync(this.projectsDir)) return [];
+
+    const results: RawActivity[] = [];
+    let projectDirs: fs.Dirent[];
+    try {
+      projectDirs = fs.readdirSync(this.projectsDir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+
+    for (const dir of projectDirs) {
+      if (!dir.isDirectory()) continue;
+      const dirPath = path.join(this.projectsDir, dir.name);
+      let files: fs.Dirent[];
+      try {
+        files = fs.readdirSync(dirPath, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+
+      for (const file of files) {
+        if (!file.isFile() || !file.name.endsWith('.jsonl')) continue;
+        const filePath = path.join(dirPath, file.name);
+
+        // Quick mtime skip: if file wasn't modified after sinceTimestamp, skip reading it
+        try {
+          const stat = fs.statSync(filePath);
+          if (stat.mtimeMs <= sinceTimestamp) continue;
+        } catch {
+          continue;
+        }
+
+        const stream = fs.createReadStream(filePath, { encoding: 'utf-8' });
+        const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+
+        for await (const line of rl) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+
+          let parsed: ClaudeProjectRow;
+          try {
+            parsed = JSON.parse(trimmed) as ClaudeProjectRow;
+          } catch {
+            continue;
+          }
+
+          if (parsed.type !== 'user' || parsed.isMeta || parsed.isSidechain) continue;
+
+          const ts =
+            typeof parsed.timestamp === 'string'
+              ? Date.parse(parsed.timestamp)
+              : typeof parsed.timestamp === 'number'
+                ? parsed.timestamp
+                : 0;
+          if (!Number.isFinite(ts) || ts <= sinceTimestamp) continue;
+
+          const text = extractTextFromMessageContent(parsed.message?.content);
+          if (isNoisePrompt(text)) continue;
+
+          const project = normalizeProjectName(
+            typeof parsed.cwd === 'string' && parsed.cwd ? parsed.cwd : dir.name,
+          );
+
+          results.push({
+            source: this.name,
+            sessionId:
+              typeof parsed.sessionId === 'string'
+                ? parsed.sessionId
+                : path.basename(file.name, '.jsonl'),
+            project,
+            timestamp: ts,
+            userPrompt: sanitizePrompt(text),
+          });
+        }
       }
     }
 
-    const blocks = groupActivitiesIntoBlocks(activities, this.blockGapMinutes);
-    return { activities, blocks, latestTimestamp };
+    return results;
+  }
+
+  async scan(sinceTimestamp: number): Promise<ScanResult> {
+    const [historyActs, projectActs] = await Promise.all([
+      this.scanHistoryFile(sinceTimestamp),
+      this.scanProjectSessions(sinceTimestamp),
+    ]);
+
+    // Deduplicate entries that appear in both history.jsonl and projects/*/*.jsonl
+    const seen = new Set<string>();
+    const merged: RawActivity[] = [];
+
+    for (const act of [...historyActs, ...projectActs]) {
+      const bucket = Math.floor(act.timestamp / 5000);
+      const key = `${act.sessionId}:${bucket}:${act.userPrompt.slice(0, 64)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(act);
+    }
+
+    let latestTimestamp: number | null = null;
+    for (const act of merged) {
+      if (latestTimestamp === null || act.timestamp > latestTimestamp) {
+        latestTimestamp = act.timestamp;
+      }
+    }
+
+    const blocks = groupActivitiesIntoBlocks(merged, this.blockGapMinutes);
+    return { activities: merged, blocks, latestTimestamp };
   }
 }

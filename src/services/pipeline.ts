@@ -1,6 +1,8 @@
 import { config } from '../config.js';
 import { WorklogDatabase, type TimelineItem } from '../db/sqlite.js';
 import { ClaudeCodeScanner } from '../scanners/claude-code.js';
+import { OrcaScanner } from '../scanners/orca.js';
+import type { ActivityBlock, AgentScanner } from '../scanners/types.js';
 import {
   generateDailyReport,
   summarizeBlocks,
@@ -10,8 +12,6 @@ import {
   sendFeishuBotReminder,
   sendFeishuDailyReport,
 } from '../integrations/feishu-bot.js';
-
-const CURSOR_KEY = 'claude_code_last_ts';
 
 export interface PipelineOptions {
   lookbackHours?: number;
@@ -27,26 +27,51 @@ export interface PipelineResult {
   botMessage: string;
 }
 
+function getCursorKey(scannerName: string): string {
+  return `${scannerName}_last_ts`;
+}
+
 export async function runScanAndSummarize(
   db: WorklogDatabase,
   options: PipelineOptions = {},
 ): Promise<PipelineResult> {
-  const scanner = new ClaudeCodeScanner(
-    config.claudeHistoryPath,
-    config.blockGapMinutes,
-  );
+  const scanners: AgentScanner[] = [
+    new ClaudeCodeScanner(
+      config.claudeHistoryPath,
+      config.claudeProjectsDir,
+      config.blockGapMinutes,
+    ),
+    new OrcaScanner(config.orcaConfigDir, config.blockGapMinutes),
+  ];
 
-  let sinceTs = db.getCursor(CURSOR_KEY);
-  if (typeof options.lookbackHours === 'number' && options.lookbackHours > 0) {
-    sinceTs = Date.now() - options.lookbackHours * 3600 * 1000;
-  } else if (sinceTs === 0) {
-    // First run defaults to last 24 hours so we don't dump months of old history at once
-    sinceTs = Date.now() - 24 * 3600 * 1000;
+  let totalRawCount = 0;
+  const allBlocks: ActivityBlock[] = [];
+  const pendingCursors: Array<{ key: string; ts: number }> = [];
+
+  for (const scanner of scanners) {
+    const cursorKey = getCursorKey(scanner.name);
+    let sinceTs = db.getCursor(cursorKey);
+
+    if (typeof options.lookbackHours === 'number' && options.lookbackHours > 0) {
+      sinceTs = Date.now() - options.lookbackHours * 3600 * 1000;
+    } else if (sinceTs === 0) {
+      // First run defaults to last 24 hours so we don't dump months of old history at once
+      sinceTs = Date.now() - 24 * 3600 * 1000;
+    }
+
+    const scanResult = await scanner.scan(sinceTs);
+    totalRawCount += scanResult.activities.length;
+    allBlocks.push(...scanResult.blocks);
+
+    if (
+      scanResult.latestTimestamp !== null &&
+      (!options.lookbackHours || db.getCursor(cursorKey) === 0)
+    ) {
+      pendingCursors.push({ key: cursorKey, ts: scanResult.latestTimestamp });
+    }
   }
 
-  const scanResult = await scanner.scan(sinceTs);
-
-  if (scanResult.blocks.length === 0) {
+  if (allBlocks.length === 0) {
     return {
       rawCount: 0,
       blockCount: 0,
@@ -57,7 +82,9 @@ export async function runScanAndSummarize(
     };
   }
 
-  const { items: summarized, usedLlm } = await summarizeBlocks(scanResult.blocks, {
+  allBlocks.sort((a, b) => a.startTs - b.startTs);
+
+  const { items: summarized, usedLlm } = await summarizeBlocks(allBlocks, {
     apiKey: config.openaiApiKey,
     baseUrl: config.openaiBaseUrl,
     model: config.openaiModel,
@@ -65,10 +92,8 @@ export async function runScanAndSummarize(
 
   const insertedItems = db.insertTimelineItems(summarized);
 
-  if (scanResult.latestTimestamp !== null && !options.lookbackHours) {
-    db.setCursor(CURSOR_KEY, scanResult.latestTimestamp);
-  } else if (scanResult.latestTimestamp !== null && db.getCursor(CURSOR_KEY) === 0) {
-    db.setCursor(CURSOR_KEY, scanResult.latestTimestamp);
+  for (const cursor of pendingCursors) {
+    db.setCursor(cursor.key, cursor.ts);
   }
 
   let botNotified = false;
@@ -85,8 +110,8 @@ export async function runScanAndSummarize(
   }
 
   return {
-    rawCount: scanResult.activities.length,
-    blockCount: scanResult.blocks.length,
+    rawCount: totalRawCount,
+    blockCount: allBlocks.length,
     insertedItems,
     usedLlm,
     botNotified,

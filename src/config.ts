@@ -18,6 +18,12 @@ export const config = {
   claudeHistoryPath: expandHome(
     process.env.CLAUDE_HISTORY_PATH ?? '~/.claude/history.jsonl',
   ),
+  claudeProjectsDir: expandHome(
+    process.env.CLAUDE_PROJECTS_DIR ?? '~/.claude/projects',
+  ),
+  orcaConfigDir: expandHome(
+    process.env.ORCA_CONFIG_DIR ?? '~/.config/orca',
+  ),
   blockGapMinutes: Number(process.env.BLOCK_GAP_MINUTES ?? 30),
 
   openaiApiKey: process.env.OPENAI_API_KEY ?? '',
