@@ -177,6 +177,15 @@ export class WorklogDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_raw_date ON raw_activities(date);
       CREATE INDEX IF NOT EXISTS idx_raw_ts ON raw_activities(timestamp);
+
+      CREATE TABLE IF NOT EXISTS daily_reports (
+        date TEXT PRIMARY KEY,
+        markdown TEXT NOT NULL,
+        item_count INTEGER NOT NULL,
+        used_llm INTEGER NOT NULL DEFAULT 0,
+        pushed INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
     `);
 
     // Safe migrations for existing databases
@@ -399,5 +408,64 @@ export class WorklogDatabase {
       time: r.time,
       userPrompt: r.user_prompt,
     }));
+  }
+
+  saveDailyReport(report: {
+    date: string;
+    markdown: string;
+    itemCount: number;
+    usedLlm: boolean;
+    pushed: boolean;
+  }): void {
+    const stmt = this.db.prepare(`
+      INSERT INTO daily_reports (date, markdown, item_count, used_llm, pushed, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(date) DO UPDATE SET
+        markdown = excluded.markdown,
+        item_count = excluded.item_count,
+        used_llm = excluded.used_llm,
+        pushed = excluded.pushed,
+        updated_at = excluded.updated_at
+    `);
+    stmt.run(
+      report.date,
+      report.markdown,
+      report.itemCount,
+      report.usedLlm ? 1 : 0,
+      report.pushed ? 1 : 0,
+      Date.now(),
+    );
+  }
+
+  getDailyReport(date: string): {
+    date: string;
+    markdown: string;
+    itemCount: number;
+    usedLlm: boolean;
+    pushed: boolean;
+    updatedAt: number;
+  } | null {
+    const stmt = this.db.prepare(
+      'SELECT date, markdown, item_count, used_llm, pushed, updated_at FROM daily_reports WHERE date = ?',
+    );
+    const row = stmt.get(date) as
+      | {
+          date: string;
+          markdown: string;
+          item_count: number;
+          used_llm: number;
+          pushed: number;
+          updated_at: number;
+        }
+      | undefined;
+    if (!row) return null;
+    return {
+      date: row.date,
+      markdown: row.markdown,
+      itemCount: row.item_count,
+      usedLlm: row.used_llm === 1,
+      pushed: row.pushed === 1,
+      updatedAt: row.updated_at,
+    };
   }
 }

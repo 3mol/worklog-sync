@@ -352,6 +352,13 @@ export async function runDailyReport(
   });
 
   if (options.notify === false) {
+    db.saveDailyReport({
+      date: report.date,
+      markdown: report.markdown,
+      itemCount: report.itemCount,
+      usedLlm: report.usedLlm,
+      pushed: false,
+    });
     return {
       date: targetDate,
       hasWorklog: true,
@@ -365,6 +372,14 @@ export async function runDailyReport(
     webhookUrl: config.feishuWebhookUrl,
     webhookSecret: config.feishuWebhookSecret,
     webUiUrl: config.webUiUrl,
+  });
+
+  db.saveDailyReport({
+    date: report.date,
+    markdown: report.markdown,
+    itemCount: report.itemCount,
+    usedLlm: report.usedLlm,
+    pushed: pushRes.sent,
   });
 
   return {

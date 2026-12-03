@@ -283,6 +283,57 @@
     }
     .dropdown-item:hover { background: rgba(99, 102, 241, 0.25); }
 
+    /* Daily Report Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: rgba(2, 6, 23, 0.72);
+      backdrop-filter: blur(6px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-card {
+      width: 100%;
+      max-width: 760px;
+      max-height: 84vh;
+      display: flex;
+      flex-direction: column;
+      background: #0f172a;
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+      overflow: hidden;
+    }
+    .modal-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+    }
+    .modal-head h2 { margin: 0; font-size: 16px; }
+    .modal-body {
+      padding: 18px;
+      overflow-y: auto;
+      font-size: 14px;
+      line-height: 1.7;
+      color: #e2e8f0;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .modal-foot {
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+      padding: 12px 18px;
+      border-top: 1px solid var(--border);
+      background: rgba(15, 23, 42, 0.6);
+    }
+
     /* Gantt Chart */
     .gantt-card {
       background: var(--card);
@@ -688,6 +739,7 @@
           <button class="dropdown-item" onclick="closeMenus(); sendDailyReport()">生成今日日报</button>
         </div>
       </div>
+      <button class="btn" onclick="openSavedDailyReport()">📋 查看日报</button>
     </div>
 
     <div class="progress-banner" id="progress-banner">
@@ -706,6 +758,20 @@
     <span class="bottom-count">已选 <strong id="selected-count">0</strong> 项待上报</span>
     <button class="btn" onclick="notifyBot()">发送待确认提醒</button>
     <button class="btn success" onclick="reportSelected()">上报选中项到飞书多维表格</button>
+  </div>
+
+  <div class="modal-backdrop" id="report-modal" onclick="if(event.target===this) closeReportModal()">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="report-modal-title">📅 工作日报</h2>
+        <button class="btn" onclick="closeReportModal()">关闭</button>
+      </div>
+      <div class="modal-body" id="report-modal-body"></div>
+      <div class="modal-foot">
+        <button class="btn" onclick="copyReportMarkdown()">复制 Markdown</button>
+        <button class="btn primary" onclick="closeReportModal()">完成</button>
+      </div>
+    </div>
   </div>
 
   <div id="toast"></div>
@@ -1254,21 +1320,60 @@
       showToast(data.message || '已触发推送');
     }
 
-    async function sendDailyReport() {
+    let currentReportMarkdown = '';
+
+    function showReportModal(report) {
+      currentReportMarkdown = report.markdown || '';
+      document.getElementById('report-modal-title').textContent =
+        `📅 工作日报 · ${report.date}（共 ${report.itemCount} 个节点）`;
+      document.getElementById('report-modal-body').textContent = currentReportMarkdown;
+      document.getElementById('report-modal').classList.add('open');
+    }
+
+    function closeReportModal() {
+      document.getElementById('report-modal').classList.remove('open');
+    }
+
+    async function copyReportMarkdown() {
+      if (!currentReportMarkdown) return;
+      await navigator.clipboard.writeText(currentReportMarkdown);
+      showToast('已复制日报 Markdown 到剪贴板');
+    }
+
+    async function openSavedDailyReport() {
       const date = document.getElementById('date-filter').value;
-      showToast('正在汇总当天节点生成日报...');
-      const res = await fetch('/api/daily-report', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ date, notify: true }),
-      });
+      const q = date ? `?date=${encodeURIComponent(date)}` : '';
+      const res = await fetch(`/api/daily-report${q}`);
       const data = await res.json();
-      if (!res.ok) {
-        showToast(data.error || '日报生成失败', true);
+      if (!data.report) {
+        showToast('该日期尚未生成日报，请先点击「🧠 分析 ▾ → 生成今日日报」', true);
         return;
       }
-      showToast(data.message || '日报处理完成');
-      refreshActiveView();
+      showReportModal(data.report);
+    }
+
+    async function sendDailyReport() {
+      const date = document.getElementById('date-filter').value;
+      setProgressBar(true, '📝 正在汇总当天节点生成日报...', '请稍候');
+      try {
+        const res = await fetch('/api/daily-report', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ date, notify: true }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showToast(data.error || '日报生成失败', true);
+          return;
+        }
+        showToast(data.message || '日报处理完成');
+        if (data.report) {
+          showReportModal(data.report);
+        }
+        refreshActiveView();
+      } finally {
+        setProgressBar(false);
+      }
     }
 
     loadHealth();

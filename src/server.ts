@@ -196,6 +196,14 @@ app.post('/api/notify', async (c) => {
   }
 });
 
+app.get('/api/daily-report', (c) => {
+  const now = new Date();
+  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const date = c.req.query('date') || todayStr;
+  const report = db.getDailyReport(date);
+  return c.json({ report });
+});
+
 app.post('/api/daily-report', async (c) => {
   try {
     const body = (await c.req.json().catch(() => ({}))) as {
