@@ -13,6 +13,7 @@ import type { AgentScanner, RawActivity, ScanResult } from './types.js';
 interface SessionMeta {
   project: string;
   provider: string;
+  skip?: boolean;
 }
 
 function parseProjectFromSessionRecord(recordJson: string): SessionMeta {
@@ -22,6 +23,9 @@ function parseProjectFromSessionRecord(recordJson: string): SessionMeta {
       location?: { workspaceId?: string };
     };
     const workspaceId = parsed.location?.workspaceId ?? '';
+    if (workspaceId.startsWith('folder:')) {
+      return { project: workspaceId, provider: parsed.provider ?? 'orca', skip: true };
+    }
     const workspacePath = workspaceId.includes('::')
       ? workspaceId.split('::').pop() ?? ''
       : workspaceId;
@@ -152,11 +156,13 @@ export class OrcaScanner implements AgentScanner {
           continue;
         }
 
+        const meta = sessionMap.get(row.session_id);
+        if (meta?.skip) continue;
+
         const { timestamp, text } = parseOrcaUserPayload(row.payload_json);
         if (!timestamp || timestamp <= sinceTimestamp) continue;
         if (isNoisePrompt(text)) continue;
 
-        const meta = sessionMap.get(row.session_id);
         const project = meta?.project ?? 'orca';
         const act: RawActivity = {
           source: meta ? `orca/${meta.provider}` : 'orca',
