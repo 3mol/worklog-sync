@@ -684,9 +684,10 @@
         <div class="dropdown-menu" id="analyze-menu">
           <button class="dropdown-item" onclick="closeMenus(); triggerAnalyze('today')">分析今天</button>
           <button class="dropdown-item" onclick="closeMenus(); triggerAnalyze('7d')">分析 7 天</button>
+          <div style="height:1px; background:var(--border); margin:3px 4px;"></div>
+          <button class="dropdown-item" onclick="closeMenus(); sendDailyReport()">生成今日日报</button>
         </div>
       </div>
-      <button class="btn" onclick="sendDailyReport()">生成今日日报并推送</button>
     </div>
 
     <div class="progress-banner" id="progress-banner">
