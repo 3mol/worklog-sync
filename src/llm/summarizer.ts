@@ -176,19 +176,23 @@ function fallbackDailyReport(date: string, items: TimelineItem[]): DailyReport {
     byProject.set(item.project, list);
   }
 
-  const sections: string[] = [];
-  for (const [project, list] of byProject.entries()) {
-    const lines = list.map(
-      (i) => `- **${i.startTime}-${i.endTime}** [${i.category}] ${i.title}\n  ${i.summary}`,
-    );
-    sections.push(`**📁 ${project}**\n${lines.join('\n')}`);
+  const lines: string[] = [];
+  for (const [project, list] of [...byProject.entries()].slice(0, 6)) {
+    const titles = list
+      .slice(0, 3)
+      .map((i) => i.title)
+      .join('；');
+    lines.push(`- **${project}**：${titles}`);
   }
+
+  const draftCount = items.filter((i) => i.status === 'draft').length;
+  const pendingTip = draftCount > 0 ? `\n\n**待同步**：有 ${draftCount} 项待确认后上报多维表格。` : '';
 
   return {
     date,
     itemCount: items.length,
     usedLlm: false,
-    markdown: `今日共记录 **${items.length}** 个工作节点：\n\n${sections.join('\n\n')}`,
+    markdown: `**今日重点**（共 ${items.length} 个节点，聚焦 ${byProject.size} 个项目）\n${lines.join('\n')}${pendingTip}`,
   };
 }
 
@@ -220,13 +224,13 @@ export async function generateDailyReport(
   }));
 
   const systemPrompt = [
-    '你是一个研发日报汇总助手。',
-    '请根据当天已经整理好的工作时间线节点，生成一份简洁、结构清晰的中文工作日报（Markdown 格式，适配飞书卡片展示）。',
-    '结构建议：',
-    '1. **今日概览**：1-2句话总结今天主要推进的事项和产出。',
-    '2. **核心工作节点**：按项目分组列出重点工作（保留时间段和关键结果，合并重复琐碎项）。',
-    '3. **待同步提醒**：如有未上报多维表格的节点，简短提示。',
-    '要求：克制、精准、不要编造未提供的事实。',
+    '你是一个研发日报汇总助手，面向忙于业务的技术负责人/自己做快速复盘。',
+    '请根据当天的工作时间线节点，提炼一份**极简、突出重点**的中文日报。',
+    '格式要求（非常重要，适配飞书卡片）：',
+    '1. 绝对不要使用 `#`、`##`、`###` 标题语法，也不要用 `---` 分隔线；小标题统一用 **加粗**（如 **今日重点**）。',
+    '2. 合并同一项目的零散调试和重复提交，只保留 3~5 条核心产出，每条控制在 1 句话（不超过 35 字），格式：`- **项目名**：核心产出/解决的问题`。',
+    '3. 全文控制在 200 字以内，不要写空话套话，不要逐条罗列时间段。',
+    '4. 若有 `status === "draft"` 的节点，最后加一行：`待同步：N 项待确认上报`。',
   ].join('\n');
 
   const completion = await client.chat.completions.create({

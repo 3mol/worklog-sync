@@ -100,6 +100,14 @@ export async function sendFeishuBotReminder(
   return { sent: true, message: `已推送 ${items.length} 条时间线到飞书群` };
 }
 
+function sanitizeFeishuMarkdown(md: string): string {
+  return md
+    .replace(/^#{1,6}\s+(.+)$/gm, '**$1**')
+    .replace(/^[-*_]{3,}\s*$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export async function sendFeishuDailyReport(
   report: DailyReport,
   botConfig: FeishuBotConfig,
@@ -116,7 +124,7 @@ export async function sendFeishuDailyReport(
     botConfig,
     `📅 今日工作日报 · ${report.date}（共 ${report.itemCount} 个节点）`,
     'turquoise',
-    report.markdown,
+    sanitizeFeishuMarkdown(report.markdown),
     '打开 Web UI 确认并上报多维表格',
   );
 
