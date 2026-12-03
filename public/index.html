@@ -322,7 +322,6 @@
       font-size: 14px;
       line-height: 1.7;
       color: #e2e8f0;
-      white-space: pre-wrap;
       word-break: break-word;
     }
     .modal-foot {
@@ -671,13 +670,37 @@
       padding-bottom: 10px;
       border-bottom: 1px solid var(--border);
     }
-    .report-card-body {
+    .report-card-body, .modal-body {
       font-size: 14px;
       line-height: 1.7;
       color: #e2e8f0;
-      white-space: pre-wrap;
       word-break: break-word;
     }
+    .md-body h1, .md-body h2, .md-body h3 {
+      margin: 12px 0 6px;
+      font-size: 15px;
+      font-weight: 700;
+      color: #f8fafc;
+    }
+    .md-body h1:first-child, .md-body h2:first-child, .md-body h3:first-child,
+    .md-body p:first-child { margin-top: 0; }
+    .md-body p { margin: 6px 0; }
+    .md-body ul, .md-body ol {
+      margin: 6px 0 10px;
+      padding-left: 20px;
+    }
+    .md-body li { margin: 4px 0; }
+    .md-body strong { color: #f8fafc; font-weight: 600; }
+    .md-body code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12.5px;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: rgba(99, 102, 241, 0.18);
+      color: #c7d2fe;
+    }
+    .md-body a { color: #67e8f9; text-decoration: none; }
+    .md-body a:hover { text-decoration: underline; }
 
     /* Floating Bottom Action Bar */
     .bottom-bar {
@@ -800,7 +823,7 @@
         <h2 id="report-modal-title">📅 工作日报</h2>
         <button class="btn" onclick="closeReportModal()">关闭</button>
       </div>
-      <div class="modal-body" id="report-modal-body"></div>
+      <div class="modal-body md-body" id="report-modal-body"></div>
       <div class="modal-foot">
         <button class="btn" onclick="copyReportMarkdown()">复制 Markdown</button>
         <button class="btn primary" onclick="closeReportModal()">完成</button>
@@ -832,6 +855,63 @@
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;');
+    }
+
+    function renderInlineMarkdown(escaped) {
+      return escaped
+        .replace(/`([^`]+)`/g, '<code>$1</code>')
+        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    }
+
+    function renderMarkdown(md) {
+      const lines = String(md ?? '').split(/\r?\n/);
+      const out = [];
+      let inUl = false;
+      let inOl = false;
+
+      const closeLists = () => {
+        if (inUl) { out.push('</ul>'); inUl = false; }
+        if (inOl) { out.push('</ol>'); inOl = false; }
+      };
+
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) {
+          closeLists();
+          continue;
+        }
+
+        const headingMatch = line.match(/^(#{1,6})\s+(.+)$/);
+        if (headingMatch) {
+          closeLists();
+          const level = Math.min(3, headingMatch[1].length);
+          out.push(`<h${level}>${renderInlineMarkdown(escapeHtml(headingMatch[2]))}</h${level}>`);
+          continue;
+        }
+
+        const ulMatch = line.match(/^[-*•]\s+(.+)$/);
+        if (ulMatch) {
+          if (inOl) { out.push('</ol>'); inOl = false; }
+          if (!inUl) { out.push('<ul>'); inUl = true; }
+          out.push(`<li>${renderInlineMarkdown(escapeHtml(ulMatch[1]))}</li>`);
+          continue;
+        }
+
+        const olMatch = line.match(/^\d+\.\s+(.+)$/);
+        if (olMatch) {
+          if (inUl) { out.push('</ul>'); inUl = false; }
+          if (!inOl) { out.push('<ol>'); inOl = true; }
+          out.push(`<li>${renderInlineMarkdown(escapeHtml(olMatch[1]))}</li>`);
+          continue;
+        }
+
+        closeLists();
+        out.push(`<p>${renderInlineMarkdown(escapeHtml(line))}</p>`);
+      }
+
+      closeLists();
+      return out.join('');
     }
 
     function getWeekday(dateStr) {
@@ -1132,7 +1212,7 @@
                 <button class="btn primary" onclick="regenerateReport('${r.date}')">重新生成并推送</button>
               </div>
             </div>
-            <div class="report-card-body">${escapeHtml(r.markdown)}</div>
+            <div class="report-card-body md-body">${renderMarkdown(r.markdown)}</div>
           </div>
         `;
       }).join('')}</div>`;
@@ -1243,7 +1323,7 @@
                 <button class="btn primary" onclick="regenerateReport('${r.date}')">重新生成并推送</button>
               </div>
             </div>
-            <div class="report-card-body">${escapeHtml(r.markdown)}</div>
+            <div class="report-card-body md-body">${renderMarkdown(r.markdown)}</div>
           </div>
         `;
       }).join('')}</div>`;
@@ -1494,7 +1574,7 @@
       currentReportMarkdown = report.markdown || '';
       document.getElementById('report-modal-title').textContent =
         `📅 工作日报 · ${report.date}（共 ${report.itemCount} 个节点）`;
-      document.getElementById('report-modal-body').textContent = currentReportMarkdown;
+      document.getElementById('report-modal-body').innerHTML = renderMarkdown(currentReportMarkdown);
       document.getElementById('report-modal').classList.add('open');
     }
 
