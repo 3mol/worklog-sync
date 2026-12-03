@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Worklog Sync — Agent 工作时间线</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --green: #10b981;
+      --amber: #f59e0b;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .container {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 24px 16px 64px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 20px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { font-size: 20px; margin: 0; }
+    .badges { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+    .badge {
+      font-size: 12px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #334155;
+      color: var(--muted);
+    }
+    .badge.ok { background: rgba(16, 185, 129, 0.18); color: #34d399; }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      margin-bottom: 20px;
+    }
+    input[type="date"], input[type="text"], textarea, select {
+      background: #0f172a;
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 7px 10px;
+      font-size: 14px;
+    }
+    button {
+      border: none;
+      border-radius: 6px;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      background: #334155;
+      color: var(--text);
+      transition: opacity 0.15s, background 0.15s;
+    }
+    button:hover { opacity: 0.9; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary { background: var(--accent); }
+    button.primary:hover { background: var(--accent-hover); }
+    button.success { background: var(--green); color: #042f2e; font-weight: 600; }
+    button.danger { background: transparent; color: var(--red); border: 1px solid rgba(239,68,68,0.4); }
+    .timeline { display: flex; flex-direction: column; gap: 12px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      display: grid;
+      grid-template-columns: 24px 1fr;
+      gap: 12px;
+    }
+    .card.reported { opacity: 0.65; border-color: rgba(16, 185, 129, 0.35); }
+    .card-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .pill {
+      font-size: 12px;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: rgba(59, 130, 246, 0.18);
+      color: #93c5fd;
+    }
+    .pill.status-reported { background: rgba(16, 185, 129, 0.2); color: #34d399; }
+    .pill.status-draft { background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
+    .field-row {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .field-row input.title-input { font-weight: 600; font-size: 15px; width: 100%; }
+    .field-row textarea { width: 100%; min-height: 58px; resize: vertical; }
+    .card-actions {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 10px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .empty {
+      text-align: center;
+      padding: 48px 16px;
+      color: var(--muted);
+      border: 1px dashed var(--border);
+      border-radius: 10px;
+    }
+    #toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: #0f172a;
+      border: 1px solid var(--border);
+      padding: 10px 16px;
+      border-radius: 8px;
+      display: none;
+      max-width: 380px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.4);
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Worklog Sync · Agent 工作时间线</h1>
+        <div class="badges" id="status-badges"></div>
+      </div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button onclick="scanLogs(false)">增量扫描</button>
+        <button onclick="scanLogs(true)">回溯近 7 天扫描</button>
+      </div>
+    </header>
+
+    <div class="toolbar">
+      <label style="font-size:13px; color:var(--muted);">日期筛选：</label>
+      <input type="date" id="date-filter" onchange="loadTimeline()" />
+      <button onclick="clearDateFilter()">全部</button>
+      <div style="flex:1;"></div>
+      <button onclick="sendDailyReport()">生成今日日报并推送</button>
+      <button onclick="notifyBot()">发送待确认提醒</button>
+      <button class="success" onclick="reportSelected()">上报选中项到飞书多维表格</button>
+    </div>
+
+    <div id="timeline-list" class="timeline"></div>
+  </div>
+
+  <div id="toast"></div>
+
+  <script>
+    function showToast(msg, isError = false) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.borderColor = isError ? '#ef4444' : '#10b981';
+      el.style.display = 'block';
+      setTimeout(() => { el.style.display = 'none'; }, 3500);
+    }
+
+    async function loadHealth() {
+      const res = await fetch('/api/health');
+      const data = await res.json();
+      const badges = [
+        { label: data.llmConfigured ? 'LLM: 已配置' : 'LLM: 本地规则兜底', ok: data.llmConfigured },
+        { label: data.botConfigured ? '飞书群机器人: 已配置' : '飞书群机器人: 未配置', ok: data.botConfigured },
+        { label: data.bitableConfigured ? '飞书多维表格: 已配置' : '飞书多维表格: 未配置', ok: data.bitableConfigured },
+      ];
+      document.getElementById('status-badges').innerHTML = badges
+        .map(b => `<span class="badge ${b.ok ? 'ok' : ''}">${b.label}</span>`)
+        .join('');
+    }
+
+    async function loadTimeline() {
+      const date = document.getElementById('date-filter').value;
+      const url = date ? `/api/timeline?date=${encodeURIComponent(date)}` : '/api/timeline';
+      const res = await fetch(url);
+      const { items } = await res.json();
+      const container = document.getElementById('timeline-list');
+
+      if (!items || items.length === 0) {
+        container.innerHTML = `<div class="empty">暂无记录，点击右上角「增量扫描」或「回溯近 7 天扫描」提取 Claude Code 对话时间线。</div>`;
+        return;
+      }
+
+      container.innerHTML = items.map(item => {
+        const isReported = item.status === 'reported';
+        return `
+          <div class="card ${isReported ? 'reported' : ''}" id="card-${item.id}">
+            <div style="padding-top:4px;">
+              <input type="checkbox" ${item.selected ? 'checked' : ''} ${isReported ? 'disabled' : ''}
+                onchange="patchItem(${item.id}, { selected: this.checked })" />
+            </div>
+            <div>
+              <div class="card-head">
+                <span class="pill">${item.date} ${item.startTime}-${item.endTime}</span>
+                <input type="text" value="${escapeHtml(item.project)}" style="width:160px; padding:3px 8px; font-size:12px;"
+                  onchange="patchItem(${item.id}, { project: this.value })" ${isReported ? 'disabled' : ''} />
+                <span class="pill">${escapeHtml(item.category)}</span>
+                <span class="pill status-${item.status}">${isReported ? '已上报' : '待确认'}</span>
+              </div>
+              <div class="field-row">
+                <input type="text" class="title-input" value="${escapeHtml(item.title)}"
+                  onchange="patchItem(${item.id}, { title: this.value })" ${isReported ? 'disabled' : ''} />
+                <textarea onchange="patchItem(${item.id}, { summary: this.value })" ${isReported ? 'disabled' : ''}>${escapeHtml(item.summary)}</textarea>
+              </div>
+              <div class="card-actions">
+                <span>来源: ${escapeHtml(item.source)} · 聚合 ${item.rawCount} 条对话</span>
+                <button class="danger" onclick="deleteItem(${item.id})">删除</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function clearDateFilter() {
+      document.getElementById('date-filter').value = '';
+      loadTimeline();
+    }
+
+    async function scanLogs(backfill) {
+      showToast('正在扫描并整理...');
+      const res = await fetch('/api/scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(backfill ? { lookbackHours: 168 } : {}),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || '扫描失败', true);
+        return;
+      }
+      showToast(`扫描完成：提取 ${data.rawCount} 条对话，生成 ${data.insertedItems.length} 条时间线`);
+      loadTimeline();
+    }
+
+    async function patchItem(id, patch) {
+      const res = await fetch(`/api/timeline/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      if (!res.ok) {
+        showToast('保存失败', true);
+      } else {
+        showToast('已保存修改');
+      }
+    }
+
+    async function deleteItem(id) {
+      const res = await fetch(`/api/timeline/${id}`, { method: 'DELETE' });
+      if (res.ok) {
+        showToast('已删除');
+        loadTimeline();
+      }
+    }
+
+    async function reportSelected() {
+      const res = await fetch('/api/report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || '上报失败', true);
+        return;
+      }
+      showToast(`成功上报 ${data.reportedCount} 条到飞书多维表格`);
+      loadTimeline();
+    }
+
+    async function notifyBot() {
+      const date = document.getElementById('date-filter').value;
+      const res = await fetch('/api/notify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ date }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || '推送失败', true);
+        return;
+      }
+      showToast(data.message || '已触发推送');
+    }
+
+    async function sendDailyReport() {
+      const date = document.getElementById('date-filter').value;
+      showToast('正在汇总当天节点生成日报...');
+      const res = await fetch('/api/daily-report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ date, notify: true }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || '日报生成失败', true);
+        return;
+      }
+      showToast(data.message || '日报处理完成');
+      loadTimeline();
+    }
+
+    loadHealth();
+    loadTimeline();
+  </script>
+</body>
+</html>

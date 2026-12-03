@@ -1,0 +1,247 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+export type TimelineStatus = 'draft' | 'reported' | 'ignored';
+
+export interface TimelineItem {
+  id: number;
+  date: string;
+  startTime: string;
+  endTime: string;
+  project: string;
+  title: string;
+  summary: string;
+  category: string;
+  source: string;
+  status: TimelineStatus;
+  selected: boolean;
+  feishuRecordId: string | null;
+  rawCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface NewTimelineItem {
+  date: string;
+  startTime: string;
+  endTime: string;
+  project: string;
+  title: string;
+  summary: string;
+  category: string;
+  source: string;
+  selected: boolean;
+  rawCount: number;
+}
+
+export interface UpdateTimelinePatch {
+  date?: string;
+  startTime?: string;
+  endTime?: string;
+  project?: string;
+  title?: string;
+  summary?: string;
+  category?: string;
+  selected?: boolean;
+  status?: TimelineStatus;
+}
+
+interface TimelineRow {
+  id: number;
+  date: string;
+  start_time: string;
+  end_time: string;
+  project: string;
+  title: string;
+  summary: string;
+  category: string;
+  source: string;
+  status: string;
+  selected: number;
+  feishu_record_id: string | null;
+  raw_count: number;
+  created_at: number;
+  updated_at: number;
+}
+
+function mapRow(row: TimelineRow): TimelineItem {
+  return {
+    id: row.id,
+    date: row.date,
+    startTime: row.start_time,
+    endTime: row.end_time,
+    project: row.project,
+    title: row.title,
+    summary: row.summary,
+    category: row.category,
+    source: row.source,
+    status: row.status as TimelineStatus,
+    selected: row.selected === 1,
+    feishuRecordId: row.feishu_record_id,
+    rawCount: row.raw_count,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export class WorklogDatabase {
+  private readonly db: DatabaseSync;
+
+  constructor(dbPath: string) {
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    this.db = new DatabaseSync(dbPath);
+    this.init();
+  }
+
+  private init(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS kv_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS timeline_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        date TEXT NOT NULL,
+        start_time TEXT NOT NULL,
+        end_time TEXT NOT NULL,
+        project TEXT NOT NULL,
+        title TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        category TEXT NOT NULL,
+        source TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'draft',
+        selected INTEGER NOT NULL DEFAULT 1,
+        feishu_record_id TEXT,
+        raw_count INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_timeline_date ON timeline_items(date);
+      CREATE INDEX IF NOT EXISTS idx_timeline_status ON timeline_items(status);
+    `);
+  }
+
+  getCursor(key: string): number {
+    const stmt = this.db.prepare('SELECT value FROM kv_state WHERE key = ?');
+    const row = stmt.get(key) as { value: string } | undefined;
+    if (!row) return 0;
+    const parsed = Number(row.value);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+
+  setCursor(key: string, value: number): void {
+    const stmt = this.db.prepare(`
+      INSERT INTO kv_state (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `);
+    stmt.run(key, String(value));
+  }
+
+  insertTimelineItems(items: NewTimelineItem[]): TimelineItem[] {
+    if (items.length === 0) return [];
+    const now = Date.now();
+    const stmt = this.db.prepare(`
+      INSERT INTO timeline_items (
+        date, start_time, end_time, project, title, summary, category,
+        source, status, selected, raw_count, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)
+    `);
+
+    const insertedIds: number[] = [];
+    for (const item of items) {
+      const res = stmt.run(
+        item.date,
+        item.startTime,
+        item.endTime,
+        item.project,
+        item.title,
+        item.summary,
+        item.category,
+        item.source,
+        item.selected ? 1 : 0,
+        item.rawCount,
+        now,
+        now,
+      );
+      insertedIds.push(Number(res.lastInsertRowid));
+    }
+
+    return this.getItemsByIds(insertedIds);
+  }
+
+  listTimelineItems(date?: string): TimelineItem[] {
+    const sql = date
+      ? 'SELECT * FROM timeline_items WHERE date = ? ORDER BY date DESC, start_time DESC, id DESC'
+      : 'SELECT * FROM timeline_items ORDER BY date DESC, start_time DESC, id DESC LIMIT 200';
+    const stmt = this.db.prepare(sql);
+    const rows = (date ? stmt.all(date) : stmt.all()) as unknown as TimelineRow[];
+    return rows.map(mapRow);
+  }
+
+  getItemsByIds(ids: number[]): TimelineItem[] {
+    if (ids.length === 0) return [];
+    const placeholders = ids.map(() => '?').join(',');
+    const stmt = this.db.prepare(
+      `SELECT * FROM timeline_items WHERE id IN (${placeholders}) ORDER BY date ASC, start_time ASC`,
+    );
+    const rows = stmt.all(...ids) as unknown as TimelineRow[];
+    return rows.map(mapRow);
+  }
+
+  updateTimelineItem(id: number, patch: UpdateTimelinePatch): TimelineItem | null {
+    const existing = this.getItemsByIds([id])[0];
+    if (!existing) return null;
+
+    const stmt = this.db.prepare(`
+      UPDATE timeline_items SET
+        date = ?,
+        start_time = ?,
+        end_time = ?,
+        project = ?,
+        title = ?,
+        summary = ?,
+        category = ?,
+        selected = ?,
+        status = ?,
+        updated_at = ?
+      WHERE id = ?
+    `);
+
+    stmt.run(
+      patch.date ?? existing.date,
+      patch.startTime ?? existing.startTime,
+      patch.endTime ?? existing.endTime,
+      patch.project ?? existing.project,
+      patch.title ?? existing.title,
+      patch.summary ?? existing.summary,
+      patch.category ?? existing.category,
+      (patch.selected ?? existing.selected) ? 1 : 0,
+      patch.status ?? existing.status,
+      Date.now(),
+      id,
+    );
+
+    return this.getItemsByIds([id])[0] ?? null;
+  }
+
+  deleteTimelineItem(id: number): boolean {
+    const stmt = this.db.prepare('DELETE FROM timeline_items WHERE id = ?');
+    const res = stmt.run(id);
+    return Number(res.changes) > 0;
+  }
+
+  markItemsReported(records: Array<{ id: number; feishuRecordId: string | null }>): void {
+    const now = Date.now();
+    const stmt = this.db.prepare(`
+      UPDATE timeline_items
+      SET status = 'reported', feishu_record_id = ?, selected = 0, updated_at = ?
+      WHERE id = ?
+    `);
+    for (const rec of records) {
+      stmt.run(rec.feishuRecordId, now, rec.id);
+    }
+  }
+}

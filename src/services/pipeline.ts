@@ -1,0 +1,165 @@
+import { config } from '../config.js';
+import { WorklogDatabase, type TimelineItem } from '../db/sqlite.js';
+import { ClaudeCodeScanner } from '../scanners/claude-code.js';
+import {
+  generateDailyReport,
+  summarizeBlocks,
+  type DailyReport,
+} from '../llm/summarizer.js';
+import {
+  sendFeishuBotReminder,
+  sendFeishuDailyReport,
+} from '../integrations/feishu-bot.js';
+
+const CURSOR_KEY = 'claude_code_last_ts';
+
+export interface PipelineOptions {
+  lookbackHours?: number;
+  notifyBot?: boolean;
+}
+
+export interface PipelineResult {
+  rawCount: number;
+  blockCount: number;
+  insertedItems: TimelineItem[];
+  usedLlm: boolean;
+  botNotified: boolean;
+  botMessage: string;
+}
+
+export async function runScanAndSummarize(
+  db: WorklogDatabase,
+  options: PipelineOptions = {},
+): Promise<PipelineResult> {
+  const scanner = new ClaudeCodeScanner(
+    config.claudeHistoryPath,
+    config.blockGapMinutes,
+  );
+
+  let sinceTs = db.getCursor(CURSOR_KEY);
+  if (typeof options.lookbackHours === 'number' && options.lookbackHours > 0) {
+    sinceTs = Date.now() - options.lookbackHours * 3600 * 1000;
+  } else if (sinceTs === 0) {
+    // First run defaults to last 24 hours so we don't dump months of old history at once
+    sinceTs = Date.now() - 24 * 3600 * 1000;
+  }
+
+  const scanResult = await scanner.scan(sinceTs);
+
+  if (scanResult.blocks.length === 0) {
+    return {
+      rawCount: 0,
+      blockCount: 0,
+      insertedItems: [],
+      usedLlm: false,
+      botNotified: false,
+      botMessage: '没有发现新的对话记录',
+    };
+  }
+
+  const { items: summarized, usedLlm } = await summarizeBlocks(scanResult.blocks, {
+    apiKey: config.openaiApiKey,
+    baseUrl: config.openaiBaseUrl,
+    model: config.openaiModel,
+  });
+
+  const insertedItems = db.insertTimelineItems(summarized);
+
+  if (scanResult.latestTimestamp !== null && !options.lookbackHours) {
+    db.setCursor(CURSOR_KEY, scanResult.latestTimestamp);
+  } else if (scanResult.latestTimestamp !== null && db.getCursor(CURSOR_KEY) === 0) {
+    db.setCursor(CURSOR_KEY, scanResult.latestTimestamp);
+  }
+
+  let botNotified = false;
+  let botMessage = '未启用群机器人推送';
+
+  if (options.notifyBot) {
+    const res = await sendFeishuBotReminder(insertedItems, {
+      webhookUrl: config.feishuWebhookUrl,
+      webhookSecret: config.feishuWebhookSecret,
+      webUiUrl: config.webUiUrl,
+    });
+    botNotified = res.sent;
+    botMessage = res.message;
+  }
+
+  return {
+    rawCount: scanResult.activities.length,
+    blockCount: scanResult.blocks.length,
+    insertedItems,
+    usedLlm,
+    botNotified,
+    botMessage,
+  };
+}
+
+function getTodayLocalDate(): string {
+  const now = new Date();
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+export interface DailyReportResult {
+  date: string;
+  hasWorklog: boolean;
+  sent: boolean;
+  message: string;
+  report: DailyReport | null;
+}
+
+export async function runDailyReport(
+  db: WorklogDatabase,
+  options: { date?: string; notify?: boolean } = {},
+): Promise<DailyReportResult> {
+  // 1. 先做一次增量扫描，确保当天最新对话已入库
+  await runScanAndSummarize(db, { notifyBot: false });
+
+  const targetDate = options.date || getTodayLocalDate();
+  const todayItems = db
+    .listTimelineItems(targetDate)
+    .filter((item) => item.status !== 'ignored')
+    .sort((a, b) => a.startTime.localeCompare(b.startTime));
+
+  if (todayItems.length === 0) {
+    return {
+      date: targetDate,
+      hasWorklog: false,
+      sent: false,
+      message: `${targetDate} 无工作日志，跳过日报生成与汇报`,
+      report: null,
+    };
+  }
+
+  const report = await generateDailyReport(targetDate, todayItems, {
+    apiKey: config.openaiApiKey,
+    baseUrl: config.openaiBaseUrl,
+    model: config.openaiModel,
+  });
+
+  if (options.notify === false) {
+    return {
+      date: targetDate,
+      hasWorklog: true,
+      sent: false,
+      message: `已生成 ${targetDate} 日报（未推送）`,
+      report,
+    };
+  }
+
+  const pushRes = await sendFeishuDailyReport(report, {
+    webhookUrl: config.feishuWebhookUrl,
+    webhookSecret: config.feishuWebhookSecret,
+    webUiUrl: config.webUiUrl,
+  });
+
+  return {
+    date: targetDate,
+    hasWorklog: true,
+    sent: pushRes.sent,
+    message: pushRes.message,
+    report,
+  };
+}
