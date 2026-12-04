@@ -1088,6 +1088,11 @@
       }
 
       if (bMode === 'gantt') {
+        const savedScrollByDate = {};
+        for (const scroller of container.querySelectorAll('.gantt-scroll[data-date]')) {
+          savedScrollByDate[scroller.dataset.date] = scroller.scrollLeft;
+        }
+
         let html = '';
         for (const [date, items] of groups.entries()) {
           const sortedItems = [...items].sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime));
@@ -1129,7 +1134,7 @@
                 <button class="btn" onclick="toggleGanttDensity()">${ganttTwoLine ? '↕️ 行高：2行（切回1行）' : '↕️ 行高：1行（切换2行）'}</button>
               </div>
               <div class="gantt-card ${ganttTwoLine ? 'two-line' : ''}">
-                <div class="gantt-scroll">
+                <div class="gantt-scroll" data-date="${date}">
                 <div class="gantt-grid" style="width:${gridWidthPx}px;">
                   <div class="gantt-axis">
                     <div class="gantt-axis-label">项目泳道</div>
@@ -1188,6 +1193,12 @@
           `;
         }
         container.innerHTML = html;
+        for (const scroller of container.querySelectorAll('.gantt-scroll[data-date]')) {
+          const prevLeft = savedScrollByDate[scroller.dataset.date];
+          if (typeof prevLeft === 'number') {
+            scroller.scrollLeft = prevLeft;
+          }
+        }
         bindGanttDragScroll();
         return;
       }
