@@ -264,11 +264,11 @@ function App() {
     }
   }
 
-  async function triggerAnalyze(range) {
+  async function triggerAnalyze(range, force = false) {
     const res = await fetch('/api/analyze', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ range, date: selectedDate }),
+      body: JSON.stringify({ range, date: selectedDate, force }),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -535,19 +535,28 @@ function App() {
                   class="dropdown-item"
                   onClick=${() => {
                     setOpenMenu(null);
-                    triggerAnalyze('today');
+                    triggerAnalyze('today', false);
                   }}
                 >
-                  分析今天
+                  分析今天（仅增量）
                 </button>
                 <button
                   class="dropdown-item"
                   onClick=${() => {
                     setOpenMenu(null);
-                    triggerAnalyze('7d');
+                    triggerAnalyze('today', true);
                   }}
                 >
-                  分析 7 天
+                  🔄 重新分析当天（覆盖草稿）
+                </button>
+                <button
+                  class="dropdown-item"
+                  onClick=${() => {
+                    setOpenMenu(null);
+                    triggerAnalyze('7d', false);
+                  }}
+                >
+                  分析 7 天（仅增量）
                 </button>
                 <div style="height:1px; background:var(--border); margin:3px 4px;"></div>
                 <button

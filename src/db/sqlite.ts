@@ -371,6 +371,14 @@ export class WorklogDatabase {
     return Number(res.changes) > 0;
   }
 
+  deleteDraftItemsByDate(date: string): number {
+    const stmt = this.db.prepare(
+      "DELETE FROM timeline_items WHERE date = ? AND status = 'draft'",
+    );
+    const res = stmt.run(date);
+    return Number(res.changes);
+  }
+
   hasTimelineCoverage(
     date: string,
     project: string,

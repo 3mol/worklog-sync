@@ -127,16 +127,22 @@ app.post('/api/analyze', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       range?: 'today' | '7d';
       date?: string;
+      force?: boolean;
       notifyBot?: boolean;
     };
 
     const now = new Date();
     const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const targetDate = body.date || todayStr;
+
+    if (body.force && body.range !== '7d') {
+      db.deleteDraftItemsByDate(targetDate);
+    }
 
     const pendingBlocks =
       body.range === '7d'
         ? getPendingBlocksFromDb(db, { lookbackHours: 168 })
-        : getPendingBlocksFromDb(db, { date: body.date || todayStr });
+        : getPendingBlocksFromDb(db, { date: targetDate });
 
     if (pendingBlocks.length === 0) {
       return c.json({
@@ -151,7 +157,7 @@ app.post('/api/analyze', async (c) => {
     return c.json({
       ...job,
       message: job.started
-        ? `已启动异步 LLM 分析（共 ${job.blocksCount} 个时间块）`
+        ? `已启动异步 LLM ${body.force ? '重新' : ''}分析（共 ${job.blocksCount} 个时间块）`
         : '已有 LLM 分析任务正在运行中',
     });
   } catch (err) {
