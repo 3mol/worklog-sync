@@ -386,7 +386,7 @@
       display: grid;
       grid-template-columns: 190px 1fr;
       align-items: center;
-      min-height: 46px;
+      min-height: 68px;
       border-bottom: 1px dashed rgba(148, 163, 184, 0.1);
     }
     .gantt-lane:last-child { border-bottom: none; }
@@ -428,23 +428,28 @@
     }
     .gantt-bar {
       position: absolute;
-      height: 28px;
-      min-width: 130px;
-      border-radius: 7px;
-      padding: 0 10px;
+      height: 54px;
+      min-width: 140px;
+      border-radius: 9px;
+      padding: 6px 10px;
       display: flex;
       align-items: center;
-      gap: 5px;
       font-size: 12px;
+      line-height: 1.38;
       font-weight: 600;
       color: #fff;
       cursor: pointer;
       overflow: hidden;
-      white-space: nowrap;
-      text-overflow: ellipsis;
       border: 1px solid rgba(255, 255, 255, 0.2);
       box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
       transition: transform 0.12s ease, box-shadow 0.12s ease;
+    }
+    .gantt-bar-text {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      word-break: break-word;
     }
     .gantt-bar:hover {
       transform: translateY(-1px);
@@ -1120,7 +1125,7 @@
                       }
                       return { it, leftPx, widthPx, rowIdx };
                     });
-                    const trackHeight = Math.max(38, rowEnds.length * 34 + 6);
+                    const trackHeight = Math.max(64, rowEnds.length * 62 + 6);
                     return `
                     <div class="gantt-lane">
                       <div class="gantt-lane-name" title="${escapeHtml(proj)}">
@@ -1132,13 +1137,13 @@
                         ${placed.map(({ it, leftPx, widthPx, rowIdx }) => {
                           const extra = (it.touchedProjects || []).filter(p => p && p !== it.project);
                           const tip = `${it.startTime}-${it.endTime} | ${it.title}${extra.length ? ' | 跨项目: ' + extra.join(', ') : ''}`;
-                          const topPx = 5 + rowIdx * 34;
+                          const topPx = 5 + rowIdx * 62;
                           return `
                             <div class="gantt-bar ${it.status} ${selectedGanttItemId === it.id ? 'active-bar' : ''}"
                               style="left:${leftPx}px; width:${widthPx}px; top:${topPx}px; background:${getCategoryColor(it.category)};"
                               title="${escapeHtml(tip)}"
                               onclick="selectGanttItem(${it.id})">
-                              <span>${it.status === 'reported' ? '✅ ' : ''}${escapeHtml(it.title)}</span>
+                              <span class="gantt-bar-text">${it.status === 'reported' ? '✅ ' : ''}${escapeHtml(it.title)}</span>
                             </div>
                           `;
                         }).join('')}
