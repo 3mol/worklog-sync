@@ -22,6 +22,7 @@ function App() {
 
   const [health, setHealth] = useState(null);
   const [excludeProjects, setExcludeProjects] = useState([]);
+  const [hideExcludedProjects, setHideExcludedProjects] = useState(false);
   const [showExcludeModal, setShowExcludeModal] = useState(false);
   const [ctxMenu, setCtxMenu] = useState(null);
 
@@ -60,16 +61,17 @@ function App() {
       const res = await fetch('/api/config');
       const data = await res.json();
       setExcludeProjects(data.excludeProjects || []);
+      setHideExcludedProjects(Boolean(data.hideExcludedProjects));
     } catch {
       // Ignore
     }
   }
 
-  async function saveExcludeProjects(nextList) {
+  async function saveConfig(patch) {
     const res = await fetch('/api/config', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ excludeProjects: nextList }),
+      body: JSON.stringify(patch),
     });
     if (!res.ok) {
       showToast('保存过滤配置失败', true);
@@ -78,6 +80,7 @@ function App() {
     const data = await res.json();
     const saved = data.excludeProjects || [];
     setExcludeProjects(saved);
+    setHideExcludedProjects(Boolean(data.hideExcludedProjects));
     const exSet = new Set(saved);
     setTimelineItems((prev) =>
       prev.map((it) =>
@@ -375,11 +378,15 @@ function App() {
   }
 
   const kw = keyword.trim().toLowerCase();
+  const excludeSet = new Set(excludeProjects);
+  const visibleTimeline = hideExcludedProjects
+    ? timelineItems.filter((i) => !excludeSet.has(i.project))
+    : timelineItems;
   const filteredTimeline = kw
-    ? timelineItems.filter((i) =>
+    ? visibleTimeline.filter((i) =>
         `${i.project} ${i.title} ${i.summary} ${i.category}`.toLowerCase().includes(kw),
       )
-    : timelineItems;
+    : visibleTimeline;
   const filteredRaw = kw
     ? rawItems.filter((i) =>
         `${i.project} ${i.source} ${i.userPrompt}`.toLowerCase().includes(kw),
@@ -389,7 +396,6 @@ function App() {
     ? reportItems.filter((r) => `${r.date} ${r.markdown}`.toLowerCase().includes(kw))
     : reportItems;
 
-  const excludeSet = new Set(excludeProjects);
   const selectedCount = timelineItems.filter(
     (i) => i.selected && i.status === 'draft' && !excludeSet.has(i.project),
   ).length;
@@ -649,8 +655,9 @@ function App() {
       <${ExcludeConfigModal}
         open=${showExcludeModal}
         excludeProjects=${excludeProjects}
+        hideExcludedProjects=${hideExcludedProjects}
         onClose=${() => setShowExcludeModal(false)}
-        onSave=${saveExcludeProjects}
+        onSaveConfig=${saveConfig}
       />
 
       <${ReportModal}
@@ -671,7 +678,9 @@ function App() {
                 <button
                   class="dropdown-item"
                   onClick=${() => {
-                    saveExcludeProjects(excludeProjects.filter((p) => p !== ctxMenu.project));
+                    saveConfig({
+                      excludeProjects: excludeProjects.filter((p) => p !== ctxMenu.project),
+                    });
                     setCtxMenu(null);
                   }}
                 >
@@ -682,7 +691,9 @@ function App() {
                 <button
                   class="dropdown-item"
                   onClick=${() => {
-                    saveExcludeProjects([...excludeProjects, ctxMenu.project]);
+                    saveConfig({
+                      excludeProjects: [...excludeProjects, ctxMenu.project],
+                    });
                     setCtxMenu(null);
                   }}
                 >

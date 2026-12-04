@@ -247,6 +247,21 @@ export class WorklogDatabase {
     return cleaned;
   }
 
+  getHideExcludedProjects(): boolean {
+    const stmt = this.db.prepare('SELECT value FROM kv_state WHERE key = ?');
+    const row = stmt.get('hide_excluded_projects') as { value: string } | undefined;
+    return row?.value === 'true';
+  }
+
+  setHideExcludedProjects(hide: boolean): boolean {
+    const stmt = this.db.prepare(`
+      INSERT INTO kv_state (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `);
+    stmt.run('hide_excluded_projects', hide ? 'true' : 'false');
+    return hide;
+  }
+
   insertTimelineItems(items: NewTimelineItem[]): TimelineItem[] {
     if (items.length === 0) return [];
     const now = Date.now();

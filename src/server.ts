@@ -50,20 +50,38 @@ app.get('/api/dates', (c) => {
 });
 
 app.get('/api/config', (c) => {
-  return c.json({ excludeProjects: db.getExcludeProjects() });
+  return c.json({
+    excludeProjects: db.getExcludeProjects(),
+    hideExcludedProjects: db.getHideExcludedProjects(),
+  });
 });
 
 app.put('/api/config', async (c) => {
   const body = (await c.req.json().catch(() => null)) as {
     excludeProjects?: unknown;
+    hideExcludedProjects?: unknown;
   } | null;
-  if (!body || !Array.isArray(body.excludeProjects)) {
-    return c.json({ error: 'excludeProjects must be an array of strings' }, 400);
+  if (!body) {
+    return c.json({ error: 'Invalid JSON body' }, 400);
   }
-  const saved = db.setExcludeProjects(
-    body.excludeProjects.filter((x): x is string => typeof x === 'string'),
-  );
-  return c.json({ excludeProjects: saved });
+
+  if (body.excludeProjects !== undefined) {
+    if (!Array.isArray(body.excludeProjects)) {
+      return c.json({ error: 'excludeProjects must be an array of strings' }, 400);
+    }
+    db.setExcludeProjects(
+      body.excludeProjects.filter((x): x is string => typeof x === 'string'),
+    );
+  }
+
+  if (typeof body.hideExcludedProjects === 'boolean') {
+    db.setHideExcludedProjects(body.hideExcludedProjects);
+  }
+
+  return c.json({
+    excludeProjects: db.getExcludeProjects(),
+    hideExcludedProjects: db.getHideExcludedProjects(),
+  });
 });
 
 app.get('/api/timeline', (c) => {

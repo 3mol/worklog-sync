@@ -1,7 +1,13 @@
 import { html } from 'htm/preact';
 import { useState } from 'preact/hooks';
 
-export function ExcludeConfigModal({ open, excludeProjects, onClose, onSave }) {
+export function ExcludeConfigModal({
+  open,
+  excludeProjects,
+  hideExcludedProjects,
+  onClose,
+  onSaveConfig,
+}) {
   const [input, setInput] = useState('');
 
   if (!open) return null;
@@ -10,13 +16,13 @@ export function ExcludeConfigModal({ open, excludeProjects, onClose, onSave }) {
     const name = input.trim();
     if (!name) return;
     if (!excludeProjects.includes(name)) {
-      onSave([...excludeProjects, name]);
+      onSaveConfig({ excludeProjects: [...excludeProjects, name] });
     }
     setInput('');
   };
 
   const removeProject = (name) => {
-    onSave(excludeProjects.filter((p) => p !== name));
+    onSaveConfig({ excludeProjects: excludeProjects.filter((p) => p !== name) });
   };
 
   return html`
@@ -33,8 +39,23 @@ export function ExcludeConfigModal({ open, excludeProjects, onClose, onSave }) {
         </div>
         <div class="modal-body">
           <p style="margin:0 0 12px; font-size:13px; color:var(--muted);">
-            以下项目仍会在时间轴/甘特图展示（显示为灰暗默认色），但默认不勾选、且上报飞书多维表格时会自动跳过。也可以直接在甘特图左侧<strong>右键项目名称</strong>快速加入或移出。
+            被排除的项目默认不勾选、且上报飞书多维表格时会自动跳过。也可以直接在甘特图左侧<strong>右键项目名称</strong>快速加入或移出。
           </p>
+
+          <label
+            style="display:flex; align-items:center; gap:8px; margin-bottom:14px; padding:9px 12px; border-radius:9px; background:rgba(15,23,42,0.6); border:1px solid var(--border); cursor:pointer; font-size:13px;"
+          >
+            <input
+              type="checkbox"
+              class="tl-check"
+              checked=${hideExcludedProjects}
+              onChange=${(e) =>
+                onSaveConfig({ hideExcludedProjects: e.target.checked })
+              }
+            />
+            <span>在时间轴 / 甘特图中<strong>不展示</strong>已排除的项目（默认展示）</span>
+          </label>
+
           <div style="display:flex; gap:8px;">
             <input
               type="text"
