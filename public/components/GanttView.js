@@ -120,6 +120,7 @@ function DayGanttCard({
             </div>
             ${Array.from(lanes.entries()).map(([proj, laneItems]) => {
               const isExcluded = excludeSet.has(proj);
+              const hasPending = !isExcluded && laneItems.some((it) => it.status === 'draft');
               const rowEnds = [];
               const placed = laneItems.map((it) => {
                 const s = timeToMinutes(it.startTime);
@@ -154,7 +155,11 @@ function DayGanttCard({
                       class="gantt-lane-dot"
                       style="background:${isExcluded ? '#64748b' : getProjectDotColor(proj)};"
                     ></span>
-                    <span>${isExcluded ? '🚫 ' : ''}${proj}</span>
+                    <span style="overflow:hidden; text-overflow:ellipsis;">
+                      ${isExcluded ? '🚫 ' : ''}${proj}
+                    </span>
+                    ${hasPending &&
+                    html`<span class="pending-bang" title="该项目存在未上报节点">!</span>`}
                   </div>
                   <div class="gantt-track" style="height:${trackHeight}px;">
                     ${ticks.map(
@@ -169,7 +174,6 @@ function DayGanttCard({
                         isExcluded ? ' | [不上报]' : ''
                       }${extra.length ? ' | 跨项目: ' + extra.join(', ') : ''}`;
                       const topPx = 5 + rowIdx * rowStep;
-                      const showPendingBang = !isExcluded && it.status === 'draft';
                       return html`
                         <div
                           key=${it.id}
@@ -180,8 +184,6 @@ function DayGanttCard({
                           title=${tip}
                           onClick=${() => onSelectId(selectedId === it.id ? null : it.id)}
                         >
-                          ${showPendingBang &&
-                          html`<span class="pending-bang" title="待上报">!</span>`}
                           <span class="gantt-bar-text">
                             ${it.status === 'reported' ? '✅ ' : ''}${it.title}
                           </span>
