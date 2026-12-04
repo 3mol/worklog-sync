@@ -161,6 +161,13 @@ const TRACKED_FILE_TOOL_NAMES = new Set([
   'grep_search',
   'find_by_name',
   'list_dir',
+  // pi / omp lowercase tools
+  'read',
+  'write',
+  'edit',
+  'grep',
+  'find',
+  'ls',
 ]);
 
 export function extractTouchedProjectsFromToolInput(

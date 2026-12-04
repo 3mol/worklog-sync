@@ -24,6 +24,9 @@ export const config = {
   orcaConfigDir: expandHome(
     process.env.ORCA_CONFIG_DIR ?? '~/.config/orca',
   ),
+  piSessionsDir: expandHome(
+    process.env.PI_SESSIONS_DIR ?? '~/.pi/agent/sessions',
+  ),
   gitScanDirs: (process.env.GIT_SCAN_DIRS ?? '')
     .split(',')
     .map((s) => s.trim())

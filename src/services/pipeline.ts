@@ -6,6 +6,7 @@ import {
 } from '../scanners/claude-code.js';
 import { OrcaScanner } from '../scanners/orca.js';
 import { GitScanner } from '../scanners/git.js';
+import { PiScanner } from '../scanners/pi.js';
 import type { ActivityBlock, AgentScanner, RawActivity } from '../scanners/types.js';
 import {
   generateDailyReport,
@@ -89,6 +90,7 @@ export async function runScanOnly(
         config.blockGapMinutes,
       ),
       new OrcaScanner(config.orcaConfigDir, config.blockGapMinutes),
+      new PiScanner(config.piSessionsDir, config.blockGapMinutes),
       new GitScanner(config.gitScanDirs, config.gitAuthors, config.blockGapMinutes),
     ];
 
