@@ -16,6 +16,7 @@ export const CATEGORY_LEGEND = [
   { label: '方案调研', color: 'linear-gradient(135deg, #06b6d4, #0891b2)' },
   { label: '重构优化', color: 'linear-gradient(135deg, #a855f7, #7e22ce)' },
   { label: '运维配置', color: 'linear-gradient(135deg, #f59e0b, #d97706)' },
+  { label: '生产数据修改', color: 'linear-gradient(135deg, #f97316, #ea580c)' },
   { label: '其他 / 调试', color: 'linear-gradient(135deg, #3b82f6, #2563eb)' },
   { label: '不上报（已排除）', color: 'linear-gradient(135deg, #475569, #334155)' },
 ];
@@ -27,7 +28,8 @@ export function getCategoryColor(cat) {
   if (c.includes('调研') || c.includes('方案')) return CATEGORY_LEGEND[2].color;
   if (c.includes('重构') || c.includes('优化')) return CATEGORY_LEGEND[3].color;
   if (c.includes('运维') || c.includes('配置')) return CATEGORY_LEGEND[4].color;
-  return CATEGORY_LEGEND[5].color;
+  if (c.includes('生产') || c.includes('数据')) return CATEGORY_LEGEND[5].color;
+  return CATEGORY_LEGEND[6].color;
 }
 
 export function getProjectDotColor(project) {

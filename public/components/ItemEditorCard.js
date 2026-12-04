@@ -1,5 +1,15 @@
 import { html } from 'htm/preact';
 
+const CATEGORY_OPTIONS = [
+  '功能开发',
+  'Bug修复',
+  '方案调研',
+  '重构优化',
+  '运维配置',
+  '生产数据修改',
+  '其他',
+];
+
 export function ItemEditorCard({ item, onPatch, onToggleSelect, onDelete }) {
   const isReported = item.status === 'reported';
   const extraProjects = (item.touchedProjects || []).filter((p) => p && p !== item.project);
@@ -22,7 +32,17 @@ export function ItemEditorCard({ item, onPatch, onToggleSelect, onDelete }) {
           disabled=${isReported}
           onChange=${(e) => onPatch(item.id, { project: e.target.value })}
         />
-        <span class="pill cat">${item.category}</span>
+        <select
+          class="pill cat"
+          style="cursor:pointer;"
+          value=${item.category}
+          disabled=${isReported}
+          onChange=${(e) => onPatch(item.id, { category: e.target.value })}
+        >
+          ${!CATEGORY_OPTIONS.includes(item.category) &&
+          html`<option value=${item.category}>${item.category}</option>`}
+          ${CATEGORY_OPTIONS.map((c) => html`<option value=${c}>${c}</option>`)}
+        </select>
         ${extraProjects.length > 0 &&
         html`<span class="pill cross" title="工具调用实际读写或调研了这些项目">
           🔀 跨项目: ${extraProjects.join(', ')}
