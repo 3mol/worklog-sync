@@ -166,14 +166,20 @@
 
     /* Date Group Header */
     .day-group { margin-bottom: 32px; }
-    .day-header {
+    .day-header-row {
       display: flex;
       align-items: center;
-      gap: 10px;
+      justify-content: space-between;
+      gap: 12px;
       margin-bottom: 16px;
       position: sticky;
       top: 10px;
       z-index: 5;
+    }
+    .day-header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
       padding: 6px 12px;
       border-radius: 999px;
       width: fit-content;
@@ -386,8 +392,11 @@
       display: grid;
       grid-template-columns: 190px 1fr;
       align-items: center;
-      min-height: 68px;
+      min-height: 46px;
       border-bottom: 1px dashed rgba(148, 163, 184, 0.1);
+    }
+    .gantt-card.two-line .gantt-lane {
+      min-height: 68px;
     }
     .gantt-lane:last-child { border-bottom: none; }
     .gantt-lane-name {
@@ -428,10 +437,10 @@
     }
     .gantt-bar {
       position: absolute;
-      height: 54px;
+      height: 28px;
       min-width: 140px;
-      border-radius: 9px;
-      padding: 6px 10px;
+      border-radius: 7px;
+      padding: 0 10px;
       display: flex;
       align-items: center;
       font-size: 12px;
@@ -444,12 +453,20 @@
       box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
       transition: transform 0.12s ease, box-shadow 0.12s ease;
     }
+    .gantt-card.two-line .gantt-bar {
+      height: 54px;
+      border-radius: 9px;
+      padding: 6px 10px;
+    }
     .gantt-bar-text {
       display: -webkit-box;
-      -webkit-line-clamp: 2;
+      -webkit-line-clamp: 1;
       -webkit-box-orient: vertical;
       overflow: hidden;
       word-break: break-word;
+    }
+    .gantt-card.two-line .gantt-bar-text {
+      -webkit-line-clamp: 2;
     }
     .gantt-bar:hover {
       transform: translateY(-1px);
@@ -841,6 +858,7 @@
   <script>
     let activeSide = 'B';
     let bMode = 'gantt';
+    let ganttTwoLine = false;
     let selectedGanttItemId = null;
     let timelineItems = [];
     let rawItems = [];
@@ -1011,6 +1029,11 @@
       return palette[hash % palette.length];
     }
 
+    function toggleGanttDensity() {
+      ganttTwoLine = !ganttTwoLine;
+      renderActiveView();
+    }
+
     function selectGanttItem(id) {
       selectedGanttItemId = selectedGanttItemId === id ? null : id;
       renderActiveView();
@@ -1093,13 +1116,19 @@
           const gridWidthPx = 190 + trackWidthPx;
           const inspectedItem = sortedItems.find(i => i.id === selectedGanttItemId) || null;
 
+          const rowStep = ganttTwoLine ? 62 : 34;
+          const minTrackHeight = ganttTwoLine ? 64 : 38;
+
           html += `
             <section class="day-group">
-              <div class="day-header">
-                <span class="day-date">${date} · ${getWeekday(date)}</span>
-                <span class="day-meta">${lanes.size} 个项目 · ${items.length} 个节点（可左右拖动时间轴，点击色块可编辑）</span>
+              <div class="day-header-row">
+                <div class="day-header">
+                  <span class="day-date">${date} · ${getWeekday(date)}</span>
+                  <span class="day-meta">${lanes.size} 个项目 · ${items.length} 个节点（可左右拖动时间轴，点击色块可编辑）</span>
+                </div>
+                <button class="btn" onclick="toggleGanttDensity()">${ganttTwoLine ? '↕️ 行高：2行（切回1行）' : '↕️ 行高：1行（切换2行）'}</button>
               </div>
-              <div class="gantt-card">
+              <div class="gantt-card ${ganttTwoLine ? 'two-line' : ''}">
                 <div class="gantt-scroll">
                 <div class="gantt-grid" style="width:${gridWidthPx}px;">
                   <div class="gantt-axis">
@@ -1125,7 +1154,7 @@
                       }
                       return { it, leftPx, widthPx, rowIdx };
                     });
-                    const trackHeight = Math.max(64, rowEnds.length * 62 + 6);
+                    const trackHeight = Math.max(minTrackHeight, rowEnds.length * rowStep + 6);
                     return `
                     <div class="gantt-lane">
                       <div class="gantt-lane-name" title="${escapeHtml(proj)}">
@@ -1137,7 +1166,7 @@
                         ${placed.map(({ it, leftPx, widthPx, rowIdx }) => {
                           const extra = (it.touchedProjects || []).filter(p => p && p !== it.project);
                           const tip = `${it.startTime}-${it.endTime} | ${it.title}${extra.length ? ' | 跨项目: ' + extra.join(', ') : ''}`;
-                          const topPx = 5 + rowIdx * 62;
+                          const topPx = 5 + rowIdx * rowStep;
                           return `
                             <div class="gantt-bar ${it.status} ${selectedGanttItemId === it.id ? 'active-bar' : ''}"
                               style="left:${leftPx}px; width:${widthPx}px; top:${topPx}px; background:${getCategoryColor(it.category)};"
