@@ -499,4 +499,21 @@ export class WorklogDatabase {
       updatedAt: row.updated_at,
     }));
   }
+
+  listAvailableDates(): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT date FROM (
+          SELECT date FROM timeline_items
+          UNION
+          SELECT date FROM raw_activities
+          UNION
+          SELECT date FROM daily_reports
+        )
+        WHERE date IS NOT NULL AND date != ''
+        ORDER BY date ASC`,
+      )
+      .all() as Array<{ date: string }>;
+    return rows.map((r) => r.date);
+  }
 }

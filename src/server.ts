@@ -45,6 +45,10 @@ app.get('/api/health', (c) => {
   });
 });
 
+app.get('/api/dates', (c) => {
+  return c.json({ dates: db.listAvailableDates() });
+});
+
 app.get('/api/timeline', (c) => {
   const date = c.req.query('date') || undefined;
   const items = db.listTimelineItems(date);
@@ -227,10 +231,54 @@ app.post('/api/daily-report', async (c) => {
   }
 });
 
+const MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+};
+
+function serveLocalFile(filePath: string) {
+  if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+    return null;
+  }
+  const ext = path.extname(filePath);
+  const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
+  return new Response(fs.readFileSync(filePath), {
+    headers: { 'Content-Type': contentType },
+  });
+}
+
+app.get('/vendor/:file', (c) => {
+  const file = c.req.param('file');
+  const vendorMap: Record<string, string> = {
+    'preact.mjs': path.resolve(process.cwd(), 'node_modules/preact/dist/preact.mjs'),
+    'preact-hooks.mjs': path.resolve(
+      process.cwd(),
+      'node_modules/preact/hooks/dist/hooks.mjs',
+    ),
+    'htm.mjs': path.resolve(process.cwd(), 'node_modules/htm/dist/htm.mjs'),
+    'htm-preact.mjs': path.resolve(process.cwd(), 'node_modules/htm/preact/index.mjs'),
+  };
+  const target = vendorMap[file];
+  if (!target) return c.notFound();
+  const resp = serveLocalFile(target);
+  return resp ?? c.notFound();
+});
+
 app.get('/', (c) => {
   const htmlPath = path.resolve(process.cwd(), 'public', 'index.html');
-  const html = fs.readFileSync(htmlPath, 'utf-8');
-  return c.html(html);
+  return serveLocalFile(htmlPath) ?? c.notFound();
+});
+
+app.get('/*', (c) => {
+  const reqPath = c.req.path.replace(/^\/+/, '');
+  if (!reqPath || reqPath.includes('..')) return c.notFound();
+  const publicDir = path.resolve(process.cwd(), 'public');
+  const target = path.resolve(publicDir, reqPath);
+  if (!target.startsWith(publicDir + path.sep)) return c.notFound();
+  return serveLocalFile(target) ?? c.notFound();
 });
 
 startCronScheduler(db);

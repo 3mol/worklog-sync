@@ -20,12 +20,18 @@ importers:
       hono:
         specifier: ^4.6.16
         version: 4.13.23
+      htm:
+        specifier: ^3.1.1
+        version: 3.1.1
       node-cron:
         specifier: ^3.0.3
         version: 3.0.3
       openai:
         specifier: ^4.77.0
         version: 4.104.0(ws@8.23.1)(zod@3.25.76)
+      preact:
+        specifier: ^11.2.0
+        version: 11.2.0
       zod:
         specifier: ^3.24.1
         version: 3.25.76
@@ -381,6 +387,9 @@ packages:
     resolution: {integrity: sha512-OS90dj7dcsftEEWCOef8jRbnHE5lbrOq0hNRqjSyPsOnaGZvvfof1KS05hQNb4kUOCfDq1mG3PmHoX37DMnHQg==}
     engines: {node: '>=16.9.0'}
 
+  htm@3.1.1:
+    resolution: {integrity: sha512-983Vyg8NwUE7JkZ6NmOqpCZ+sh1bKv2iYTlUkzlWmA5JD2acKoxd4KVxbMmxX/85mtfdnDmTFoNKcg5DGAvxNQ==}
+
   https-proxy-agent@5.0.1:
     resolution: {integrity: sha512-dFcAjpTQFgoLMzC2VwU+C/CbS7uRL0lWmxDITmqm7C+7F0Odmj6s9l6alZc6AELXhrnggM2CeWSXHGOdX2YtwA==}
     engines: {node: '>= 6'}
@@ -447,6 +456,14 @@ packages:
       ws:
         optional: true
       zod:
+        optional: true
+
+  preact@11.2.0:
+    resolution: {integrity: sha512-/HfHI/7N84e6GrWBJ3J280z3mLaRJiDcSvj/A+y/4AbLnND/1UlGHe1sR6oYuTGwId0nP7dqDU9OnLxMPZ7xBg==}
+    peerDependencies:
+      preact-render-to-string: '>=6.7.0'
+    peerDependenciesMeta:
+      preact-render-to-string:
         optional: true
 
   protobufjs@7.6.6:
@@ -814,6 +831,8 @@ snapshots:
 
   hono@4.13.23: {}
 
+  htm@3.1.1: {}
+
   https-proxy-agent@5.0.1:
     dependencies:
       agent-base: 6.0.2
@@ -869,6 +888,8 @@ snapshots:
       zod: 3.25.76
     transitivePeerDependencies:
       - encoding
+
+  preact@11.2.0: {}
 
   protobufjs@7.6.6:
     dependencies:
