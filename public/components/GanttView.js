@@ -1,12 +1,12 @@
 import { html } from 'htm/preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
+  CATEGORY_LEGEND,
   getCategoryColor,
   getProjectDotColor,
   getWeekday,
   timeToMinutes,
 } from '../utils/format.js';
-import { ItemEditorCard } from './ItemEditorCard.js';
 
 function DayGanttCard({
   date,
@@ -15,9 +15,8 @@ function DayGanttCard({
   onToggleTwoLine,
   selectedId,
   onSelectId,
-  onPatch,
-  onToggleSelect,
-  onDelete,
+  excludeSet,
+  onContextMenuProject,
   singleDayMode,
 }) {
   const scrollRef = useRef(null);
@@ -55,7 +54,6 @@ function DayGanttCard({
   const gridWidthPx = 190 + trackWidthPx;
   const rowStep = twoLine ? 62 : 34;
   const minTrackHeight = twoLine ? 64 : 38;
-  const inspectedItem = sortedItems.find((i) => i.id === selectedId) || null;
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -101,7 +99,7 @@ function DayGanttCard({
         <div class="day-header">
           <span class="day-date">${date} · ${getWeekday(date)}</span>
           <span class="day-meta">
-            ${lanes.size} 个项目 · ${items.length} 个节点（可左右拖动时间轴，点击色块可编辑）
+            ${lanes.size} 个项目 · ${items.length} 个节点（可拖动时间轴，右键项目名可过滤上报）
           </span>
         </div>
         <button class="btn" onClick=${onToggleTwoLine}>
@@ -112,7 +110,7 @@ function DayGanttCard({
         <div class="gantt-scroll ${dragging ? 'dragging' : ''}" ref=${scrollRef}>
           <div class="gantt-grid" style="width:${gridWidthPx}px;">
             <div class="gantt-axis">
-              <div class="gantt-axis-label">项目泳道</div>
+              <div class="gantt-axis-label">项目泳道 (右键过滤)</div>
               <div class="gantt-ticks">
                 ${ticks.map(
                   (t) =>
@@ -121,6 +119,7 @@ function DayGanttCard({
               </div>
             </div>
             ${Array.from(lanes.entries()).map(([proj, laneItems]) => {
+              const isExcluded = excludeSet.has(proj);
               const rowEnds = [];
               const placed = laneItems.map((it) => {
                 const s = timeToMinutes(it.startTime);
@@ -143,12 +142,19 @@ function DayGanttCard({
 
               return html`
                 <div class="gantt-lane" key=${proj}>
-                  <div class="gantt-lane-name" title=${proj}>
+                  <div
+                    class="gantt-lane-name ${isExcluded ? 'excluded' : ''}"
+                    title="${proj}${isExcluded ? '（已排除上报，右键可恢复）' : '（右键可排除上报）'}"
+                    onContextMenu=${(e) => {
+                      e.preventDefault();
+                      onContextMenuProject(proj, e.clientX, e.clientY);
+                    }}
+                  >
                     <span
                       class="gantt-lane-dot"
-                      style="background:${getProjectDotColor(proj)};"
+                      style="background:${isExcluded ? '#64748b' : getProjectDotColor(proj)};"
                     ></span>
-                    <span>${proj}</span>
+                    <span>${isExcluded ? '🚫 ' : ''}${proj}</span>
                   </div>
                   <div class="gantt-track" style="height:${trackHeight}px;">
                     ${ticks.map(
@@ -160,19 +166,22 @@ function DayGanttCard({
                         (p) => p && p !== it.project,
                       );
                       const tip = `${it.startTime}-${it.endTime} | ${it.title}${
-                        extra.length ? ' | 跨项目: ' + extra.join(', ') : ''
-                      }`;
+                        isExcluded ? ' | [不上报]' : ''
+                      }${extra.length ? ' | 跨项目: ' + extra.join(', ') : ''}`;
                       const topPx = 5 + rowIdx * rowStep;
+                      const showPendingBang = !isExcluded && it.status === 'draft';
                       return html`
                         <div
                           key=${it.id}
-                          class="gantt-bar ${it.status} ${selectedId === it.id ? 'active-bar' : ''}"
+                          class="gantt-bar ${it.status} ${isExcluded ? 'excluded' : ''} ${selectedId === it.id ? 'active-bar' : ''}"
                           style="left:${leftPx}px; width:${widthPx}px; top:${topPx}px; background:${getCategoryColor(
                             it.category,
                           )};"
                           title=${tip}
                           onClick=${() => onSelectId(selectedId === it.id ? null : it.id)}
                         >
+                          ${showPendingBang &&
+                          html`<span class="pending-bang" title="待上报">!</span>`}
                           <span class="gantt-bar-text">
                             ${it.status === 'reported' ? '✅ ' : ''}${it.title}
                           </span>
@@ -185,17 +194,6 @@ function DayGanttCard({
             })}
           </div>
         </div>
-        ${inspectedItem &&
-        html`
-          <div class="gantt-inspector">
-            <${ItemEditorCard}
-              item=${inspectedItem}
-              onPatch=${onPatch}
-              onToggleSelect=${onToggleSelect}
-              onDelete=${onDelete}
-            />
-          </div>
-        `}
       </div>
     </section>
   `;
@@ -205,12 +203,14 @@ export function GanttView({
   items,
   twoLine,
   onToggleTwoLine,
+  showLegend,
   selectedId,
   onSelectId,
-  onPatch,
-  onToggleSelect,
-  onDelete,
+  excludeProjects,
+  onContextMenuProject,
 }) {
+  const excludeSet = new Set(excludeProjects || []);
+
   if (!items || items.length === 0) {
     return html`
       <div class="empty">
@@ -229,6 +229,26 @@ export function GanttView({
 
   return html`
     <div class=${singleDayMode ? 'main-page' : 'scroll-pane'}>
+      ${showLegend &&
+      html`
+        <div class="legend-bar">
+          ${CATEGORY_LEGEND.map(
+            (c) => html`
+              <span class="legend-item" key=${c.label}>
+                <span class="legend-swatch" style="background:${c.color};"></span>
+                <span>${c.label}</span>
+              </span>
+            `,
+          )}
+          <span class="legend-item">
+            <span class="pending-bang" style="margin-right:0;">!</span>
+            <span>待上报</span>
+          </span>
+          <span class="legend-item">
+            <span>✅ 已上报</span>
+          </span>
+        </div>
+      `}
       ${entries.map(
         ([date, dayItems]) => html`
           <${DayGanttCard}
@@ -239,9 +259,8 @@ export function GanttView({
             onToggleTwoLine=${onToggleTwoLine}
             selectedId=${selectedId}
             onSelectId=${onSelectId}
-            onPatch=${onPatch}
-            onToggleSelect=${onToggleSelect}
-            onDelete=${onDelete}
+            excludeSet=${excludeSet}
+            onContextMenuProject=${onContextMenuProject}
             singleDayMode=${singleDayMode}
           />
         `,

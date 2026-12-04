@@ -409,6 +409,82 @@ button.btn.danger { background: transparent; color: #f87171; border-color: rgba(
 .gantt-bar:hover { transform: translateY(-1px); z-index: 4; box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45); }
 .gantt-bar.active-bar { outline: 2px solid #f8fafc; z-index: 5; }
 .gantt-bar.reported { opacity: 0.72; border-color: rgba(16, 185, 129, 0.75); }
+.gantt-bar.excluded {
+  background: linear-gradient(135deg, #475569, #334155) !important;
+  opacity: 0.65;
+  border-color: rgba(148, 163, 184, 0.25);
+}
+.gantt-lane-name.excluded { color: var(--dim); }
+.pending-bang {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #fbbf24;
+  color: #451a03;
+  font-size: 11px;
+  font-weight: 800;
+  flex-shrink: 0;
+  margin-right: 4px;
+}
+
+/* Legend Bar */
+.legend-bar {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+}
+.legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.legend-swatch { width: 14px; height: 10px; border-radius: 4px; display: inline-block; }
+
+/* Right-click Context Menu */
+.ctx-menu {
+  position: fixed;
+  z-index: 70;
+  min-width: 190px;
+  padding: 5px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.98);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Exclude Chips */
+.chip-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.exclude-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(71, 85, 105, 0.45);
+  border: 1px solid var(--border-strong);
+  font-size: 12.5px;
+  color: var(--text);
+}
+.exclude-chip button {
+  border: none;
+  background: transparent;
+  color: #f87171;
+  cursor: pointer;
+  font-size: 14px;
+  padding: 0 2px;
+  line-height: 1;
+}
 .gantt-inspector {
   flex-shrink: 0;
   margin-top: 12px;

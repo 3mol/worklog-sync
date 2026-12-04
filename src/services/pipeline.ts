@@ -198,6 +198,8 @@ export async function runAnalyzeBlocks(
   const insertedItems: TimelineItem[] = [];
   let anyUsedLlm = false;
 
+  const excludeSet = new Set(db.getExcludeProjects());
+
   for (let i = 0; i < sortedDays.length; i++) {
     const [date, dayBlocks] = sortedDays[i];
     options.onDayProgress?.(i, sortedDays.length, date);
@@ -209,7 +211,10 @@ export async function runAnalyzeBlocks(
     });
     if (usedLlm) anyUsedLlm = true;
 
-    const inserted = db.insertTimelineItems(summarized);
+    const adjusted = summarized.map((item) =>
+      excludeSet.has(item.project) ? { ...item, selected: false } : item,
+    );
+    const inserted = db.insertTimelineItems(adjusted);
     insertedItems.push(...inserted);
     options.onDayProgress?.(i + 1, sortedDays.length, date);
   }

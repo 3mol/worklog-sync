@@ -10,14 +10,24 @@ export function timeToMinutes(hhmm) {
   return h * 60 + m;
 }
 
+export const CATEGORY_LEGEND = [
+  { label: '功能开发', color: 'linear-gradient(135deg, #6366f1, #4f46e5)' },
+  { label: 'Bug修复', color: 'linear-gradient(135deg, #f43f5e, #e11d48)' },
+  { label: '方案调研', color: 'linear-gradient(135deg, #06b6d4, #0891b2)' },
+  { label: '重构优化', color: 'linear-gradient(135deg, #a855f7, #7e22ce)' },
+  { label: '运维配置', color: 'linear-gradient(135deg, #f59e0b, #d97706)' },
+  { label: '其他 / 调试', color: 'linear-gradient(135deg, #3b82f6, #2563eb)' },
+  { label: '不上报（已排除）', color: 'linear-gradient(135deg, #475569, #334155)' },
+];
+
 export function getCategoryColor(cat) {
   const c = String(cat || '');
-  if (c.includes('功能') || c.includes('开发')) return 'linear-gradient(135deg, #6366f1, #4f46e5)';
-  if (c.includes('Bug') || c.includes('修复')) return 'linear-gradient(135deg, #f43f5e, #e11d48)';
-  if (c.includes('调研') || c.includes('方案')) return 'linear-gradient(135deg, #06b6d4, #0891b2)';
-  if (c.includes('重构') || c.includes('优化')) return 'linear-gradient(135deg, #a855f7, #7e22ce)';
-  if (c.includes('运维') || c.includes('配置')) return 'linear-gradient(135deg, #f59e0b, #d97706)';
-  return 'linear-gradient(135deg, #3b82f6, #2563eb)';
+  if (c.includes('功能') || c.includes('开发')) return CATEGORY_LEGEND[0].color;
+  if (c.includes('Bug') || c.includes('修复')) return CATEGORY_LEGEND[1].color;
+  if (c.includes('调研') || c.includes('方案')) return CATEGORY_LEGEND[2].color;
+  if (c.includes('重构') || c.includes('优化')) return CATEGORY_LEGEND[3].color;
+  if (c.includes('运维') || c.includes('配置')) return CATEGORY_LEGEND[4].color;
+  return CATEGORY_LEGEND[5].color;
 }
 
 export function getProjectDotColor(project) {

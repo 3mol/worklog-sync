@@ -49,6 +49,23 @@ app.get('/api/dates', (c) => {
   return c.json({ dates: db.listAvailableDates() });
 });
 
+app.get('/api/config', (c) => {
+  return c.json({ excludeProjects: db.getExcludeProjects() });
+});
+
+app.put('/api/config', async (c) => {
+  const body = (await c.req.json().catch(() => null)) as {
+    excludeProjects?: unknown;
+  } | null;
+  if (!body || !Array.isArray(body.excludeProjects)) {
+    return c.json({ error: 'excludeProjects must be an array of strings' }, 400);
+  }
+  const saved = db.setExcludeProjects(
+    body.excludeProjects.filter((x): x is string => typeof x === 'string'),
+  );
+  return c.json({ excludeProjects: saved });
+});
+
 app.get('/api/timeline', (c) => {
   const date = c.req.query('date') || undefined;
   const items = db.listTimelineItems(date);
@@ -157,13 +174,15 @@ app.post('/api/report', async (c) => {
   try {
     const body = (await c.req.json().catch(() => ({}))) as { ids?: number[] };
     const ids = Array.isArray(body.ids) ? body.ids.filter((n) => Number.isInteger(n)) : [];
-    const items =
+    const excludeSet = new Set(db.getExcludeProjects());
+    const items = (
       ids.length > 0
         ? db.getItemsByIds(ids).filter((i) => i.status !== 'reported')
-        : db.listTimelineItems().filter((i) => i.selected && i.status === 'draft');
+        : db.listTimelineItems().filter((i) => i.selected && i.status === 'draft')
+    ).filter((i) => !excludeSet.has(i.project));
 
     if (items.length === 0) {
-      return c.json({ error: '没有可上报的待确认记录' }, 400);
+      return c.json({ error: '没有可上报的待确认记录（已排除过滤项目）' }, 400);
     }
 
     const res = await reportToFeishuBitable(items, {

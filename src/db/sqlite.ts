@@ -214,6 +214,39 @@ export class WorklogDatabase {
     stmt.run(key, String(value));
   }
 
+  getExcludeProjects(): string[] {
+    const stmt = this.db.prepare('SELECT value FROM kv_state WHERE key = ?');
+    const row = stmt.get('exclude_projects') as { value: string } | undefined;
+    if (!row) return [];
+    try {
+      const parsed = JSON.parse(row.value);
+      return Array.isArray(parsed)
+        ? parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  setExcludeProjects(projects: string[]): string[] {
+    const cleaned = [...new Set(projects.map((p) => p.trim()).filter(Boolean))];
+    const stmt = this.db.prepare(`
+      INSERT INTO kv_state (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `);
+    stmt.run('exclude_projects', JSON.stringify(cleaned));
+
+    if (cleaned.length > 0) {
+      const placeholders = cleaned.map(() => '?').join(',');
+      this.db
+        .prepare(
+          `UPDATE timeline_items SET selected = 0 WHERE status = 'draft' AND project IN (${placeholders})`,
+        )
+        .run(...cleaned);
+    }
+    return cleaned;
+  }
+
   insertTimelineItems(items: NewTimelineItem[]): TimelineItem[] {
     if (items.length === 0) return [];
     const now = Date.now();

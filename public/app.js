@@ -5,12 +5,15 @@ import { TimelineView } from './components/TimelineView.js';
 import { RawStreamView } from './components/RawStreamView.js';
 import { HistoryReportsView } from './components/HistoryReportsView.js';
 import { ReportModal } from './components/ReportModal.js';
+import { ItemInspectorModal } from './components/ItemInspectorModal.js';
+import { ExcludeConfigModal } from './components/ExcludeConfigModal.js';
 import { getWeekday } from './utils/format.js';
 
 function App() {
   const [activeSide, setActiveSide] = useState('B');
   const [bMode, setBMode] = useState('gantt');
   const [ganttTwoLine, setGanttTwoLine] = useState(false);
+  const [showLegend, setShowLegend] = useState(false);
   const [selectedGanttId, setSelectedGanttId] = useState(null);
 
   const [dates, setDates] = useState([]);
@@ -18,6 +21,10 @@ function App() {
   const [keyword, setKeyword] = useState('');
 
   const [health, setHealth] = useState(null);
+  const [excludeProjects, setExcludeProjects] = useState([]);
+  const [showExcludeModal, setShowExcludeModal] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState(null);
+
   const [timelineItems, setTimelineItems] = useState([]);
   const [rawItems, setRawItems] = useState([]);
   const [reportItems, setReportItems] = useState([]);
@@ -46,6 +53,38 @@ function App() {
     } catch {
       // Ignore
     }
+  }
+
+  async function loadConfig() {
+    try {
+      const res = await fetch('/api/config');
+      const data = await res.json();
+      setExcludeProjects(data.excludeProjects || []);
+    } catch {
+      // Ignore
+    }
+  }
+
+  async function saveExcludeProjects(nextList) {
+    const res = await fetch('/api/config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ excludeProjects: nextList }),
+    });
+    if (!res.ok) {
+      showToast('保存过滤配置失败', true);
+      return;
+    }
+    const data = await res.json();
+    const saved = data.excludeProjects || [];
+    setExcludeProjects(saved);
+    const exSet = new Set(saved);
+    setTimelineItems((prev) =>
+      prev.map((it) =>
+        exSet.has(it.project) && it.status === 'draft' ? { ...it, selected: false } : it,
+      ),
+    );
+    showToast('已更新上报过滤配置');
   }
 
   async function loadDates(preferLatest = false) {
@@ -132,12 +171,29 @@ function App() {
 
   useEffect(() => {
     loadHealth();
+    loadConfig();
     loadDates(true);
     pollJobStatus();
-    const closeAll = () => setOpenMenu(null);
+
+    const closeAll = () => {
+      setOpenMenu(null);
+      setCtxMenu(null);
+    };
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setSelectedGanttId(null);
+        setModalReport(null);
+        setShowExcludeModal(false);
+        setOpenMenu(null);
+        setCtxMenu(null);
+      }
+    };
+
     document.addEventListener('click', closeAll);
+    document.addEventListener('keydown', onKeyDown);
     return () => {
       document.removeEventListener('click', closeAll);
+      document.removeEventListener('keydown', onKeyDown);
       if (pollTimerRef.current) clearInterval(pollTimerRef.current);
     };
   }, []);
@@ -333,7 +389,11 @@ function App() {
     ? reportItems.filter((r) => `${r.date} ${r.markdown}`.toLowerCase().includes(kw))
     : reportItems;
 
-  const selectedCount = timelineItems.filter((i) => i.selected && i.status === 'draft').length;
+  const excludeSet = new Set(excludeProjects);
+  const selectedCount = timelineItems.filter(
+    (i) => i.selected && i.status === 'draft' && !excludeSet.has(i.project),
+  ).length;
+  const inspectedItem = timelineItems.find((i) => i.id === selectedGanttId) || null;
 
   return html`
     <div class="app-shell">
@@ -385,7 +445,7 @@ function App() {
             placeholder="搜索项目或内容..."
             value=${keyword}
             onInput=${(e) => setKeyword(e.target.value)}
-            style="min-width:200px;"
+            style="min-width:190px;"
           />
           ${activeSide === 'B' &&
           html`
@@ -403,7 +463,19 @@ function App() {
                 📜 时间轴
               </button>
             </div>
+            ${bMode === 'gantt' &&
+            html`
+              <button
+                class="btn ${showLegend ? 'primary' : ''}"
+                onClick=${() => setShowLegend((v) => !v)}
+              >
+                🎨 ${showLegend ? '隐藏图例' : '图例'}
+              </button>
+            `}
           `}
+          <button class="btn" onClick=${() => setShowExcludeModal(true)}>
+            ⚙️ 上报过滤${excludeProjects.length ? ` (${excludeProjects.length})` : ''}
+          </button>
           <div style="flex:1;"></div>
           <div class="dropdown">
             <button
@@ -506,11 +578,11 @@ function App() {
               items=${filteredTimeline}
               twoLine=${ganttTwoLine}
               onToggleTwoLine=${() => setGanttTwoLine((v) => !v)}
+              showLegend=${showLegend}
               selectedId=${selectedGanttId}
               onSelectId=${setSelectedGanttId}
-              onPatch=${patchItem}
-              onToggleSelect=${toggleSelect}
-              onDelete=${deleteItem}
+              excludeProjects=${excludeProjects}
+              onContextMenuProject=${(project, x, y) => setCtxMenu({ project, x, y })}
             />`
           : html`<${TimelineView}
               items=${filteredTimeline}
@@ -565,11 +637,60 @@ function App() {
         `}
       </footer>
 
+      <${ItemInspectorModal}
+        item=${inspectedItem}
+        isExcluded=${inspectedItem ? excludeSet.has(inspectedItem.project) : false}
+        onClose=${() => setSelectedGanttId(null)}
+        onPatch=${patchItem}
+        onToggleSelect=${toggleSelect}
+        onDelete=${deleteItem}
+      />
+
+      <${ExcludeConfigModal}
+        open=${showExcludeModal}
+        excludeProjects=${excludeProjects}
+        onClose=${() => setShowExcludeModal(false)}
+        onSave=${saveExcludeProjects}
+      />
+
       <${ReportModal}
         report=${modalReport}
         onClose=${() => setModalReport(null)}
         onCopy=${copyMarkdown}
       />
+
+      ${ctxMenu &&
+      html`
+        <div
+          class="ctx-menu"
+          style="left:${ctxMenu.x}px; top:${ctxMenu.y}px;"
+          onClick=${(e) => e.stopPropagation()}
+        >
+          ${excludeSet.has(ctxMenu.project)
+            ? html`
+                <button
+                  class="dropdown-item"
+                  onClick=${() => {
+                    saveExcludeProjects(excludeProjects.filter((p) => p !== ctxMenu.project));
+                    setCtxMenu(null);
+                  }}
+                >
+                  ✅ 恢复上报「${ctxMenu.project}」
+                </button>
+              `
+            : html`
+                <button
+                  class="dropdown-item"
+                  onClick=${() => {
+                    saveExcludeProjects([...excludeProjects, ctxMenu.project]);
+                    setCtxMenu(null);
+                  }}
+                >
+                  🚫 排除上报「${ctxMenu.project}」
+                </button>
+              `}
+        </div>
+      `}
 
       ${toast &&
       html`<div class="toast ${toast.isError ? 'err' : ''}">${toast.msg}</div>`}
