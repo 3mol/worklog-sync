@@ -348,7 +348,7 @@ button.btn.danger { background: transparent; color: #f87171; border-color: rgba(
   grid-template-columns: 190px 1fr;
   align-items: center;
   min-height: 44px;
-  border-bottom: 1px dashed rgba(148, 163, 184, 0.1);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.22);
 }
 .gantt-card.two-line .gantt-lane { min-height: 68px; }
 .gantt-lane:last-child { border-bottom: none; }
@@ -370,13 +370,18 @@ button.btn.danger { background: transparent; color: #f87171; border-color: rgba(
   gap: 7px;
 }
 .gantt-lane-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
-.gantt-track { position: relative; background: rgba(7, 11, 20, 0.35); border-radius: 8px; }
+.gantt-track {
+  position: relative;
+  background: rgba(7, 11, 20, 0.44);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  border-radius: 8px;
+}
 .gantt-gridline {
   position: absolute;
   top: 0;
   bottom: 0;
-  width: 1px;
-  background: rgba(148, 163, 184, 0.09);
+  width: 0;
+  border-left: 1px dashed rgba(148, 163, 184, 0.26);
   pointer-events: none;
 }
 .gantt-bar {
