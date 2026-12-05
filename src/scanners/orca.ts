@@ -6,6 +6,7 @@ import {
   groupActivitiesIntoBlocks,
   isNoisePrompt,
   normalizeProjectName,
+  parseFlexibleTimestamp,
   sanitizePrompt,
 } from './claude-code.js';
 import type { AgentScanner, RawActivity, ScanResult } from './types.js';
@@ -46,6 +47,8 @@ function parseOrcaUserPayload(payloadJson: string): {
   try {
     const parsed = JSON.parse(payloadJson) as {
       observedAt?: unknown;
+      createdAt?: unknown;
+      timestamp?: unknown;
       body?: {
         kind?: unknown;
         role?: unknown;
@@ -54,10 +57,9 @@ function parseOrcaUserPayload(payloadJson: string): {
       };
     };
 
-    const ts =
-      typeof parsed.observedAt === 'number' && Number.isFinite(parsed.observedAt)
-        ? Math.round(parsed.observedAt)
-        : null;
+    const ts = parseFlexibleTimestamp(
+      parsed.observedAt ?? parsed.createdAt ?? parsed.timestamp,
+    );
 
     let text = '';
     if (Array.isArray(parsed.body?.blocks)) {
@@ -74,19 +76,6 @@ function parseOrcaUserPayload(payloadJson: string): {
   } catch {
     return { timestamp: null, text: '' };
   }
-}
-
-function parseFlexibleTimestamp(val: unknown): number | null {
-  if (typeof val === 'number' && Number.isFinite(val)) {
-    // Heuristic: if seconds (10 digits), convert to ms
-    return val < 1e12 ? Math.round(val * 1000) : Math.round(val);
-  }
-  if (typeof val === 'string' && val.trim()) {
-    const iso = val.includes('T') ? val : val.replace(' ', 'T');
-    const parsed = Date.parse(iso);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return null;
 }
 
 export class OrcaScanner implements AgentScanner {

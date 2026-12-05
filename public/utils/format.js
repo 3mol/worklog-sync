@@ -11,29 +11,29 @@ export function timeToMinutes(hhmm) {
 }
 
 export const CATEGORY_LEGEND = [
-  { label: '功能开发', color: 'linear-gradient(135deg, #6366f1, #4f46e5)' },
-  { label: 'Bug修复', color: 'linear-gradient(135deg, #f43f5e, #e11d48)' },
-  { label: '方案调研', color: 'linear-gradient(135deg, #06b6d4, #0891b2)' },
-  { label: '重构优化', color: 'linear-gradient(135deg, #a855f7, #7e22ce)' },
-  { label: '运维配置', color: 'linear-gradient(135deg, #f59e0b, #d97706)' },
-  { label: '生产数据修改', color: 'linear-gradient(135deg, #f97316, #ea580c)' },
-  { label: '其他 / 调试', color: 'linear-gradient(135deg, #3b82f6, #2563eb)' },
-  { label: '不上报（已排除）', color: 'linear-gradient(135deg, #475569, #334155)' },
+  { label: '功能开发', accent: '#3b82f6', bg: 'rgba(59, 130, 246, 0.16)', border: 'rgba(59, 130, 246, 0.34)' },
+  { label: 'Bug修复', accent: '#f43f5e', bg: 'rgba(244, 63, 94, 0.16)', border: 'rgba(244, 63, 94, 0.34)' },
+  { label: '方案调研', accent: '#06b6d4', bg: 'rgba(6, 182, 212, 0.16)', border: 'rgba(6, 182, 212, 0.34)' },
+  { label: '重构优化', accent: '#8b5cf6', bg: 'rgba(139, 92, 246, 0.16)', border: 'rgba(139, 92, 246, 0.34)' },
+  { label: '运维配置', accent: '#eab308', bg: 'rgba(234, 179, 8, 0.15)', border: 'rgba(234, 179, 8, 0.34)' },
+  { label: '生产数据修改', accent: '#f97316', bg: 'rgba(249, 115, 22, 0.17)', border: 'rgba(249, 115, 22, 0.36)' },
+  { label: '其他', accent: '#64748b', bg: 'rgba(100, 116, 139, 0.18)', border: 'rgba(100, 116, 139, 0.36)' },
+  { label: '不上报', accent: '#52525b', bg: 'rgba(82, 82, 91, 0.14)', border: 'rgba(113, 113, 122, 0.28)' },
 ];
 
-export function getCategoryColor(cat) {
+export function getCategoryStyle(cat) {
   const c = String(cat || '');
-  if (c.includes('功能') || c.includes('开发')) return CATEGORY_LEGEND[0].color;
-  if (c.includes('Bug') || c.includes('修复')) return CATEGORY_LEGEND[1].color;
-  if (c.includes('调研') || c.includes('方案')) return CATEGORY_LEGEND[2].color;
-  if (c.includes('重构') || c.includes('优化')) return CATEGORY_LEGEND[3].color;
-  if (c.includes('运维') || c.includes('配置')) return CATEGORY_LEGEND[4].color;
-  if (c.includes('生产') || c.includes('数据')) return CATEGORY_LEGEND[5].color;
-  return CATEGORY_LEGEND[6].color;
+  if (c.includes('功能') || c.includes('开发')) return CATEGORY_LEGEND[0];
+  if (c.includes('Bug') || c.includes('修复')) return CATEGORY_LEGEND[1];
+  if (c.includes('调研') || c.includes('方案')) return CATEGORY_LEGEND[2];
+  if (c.includes('重构') || c.includes('优化')) return CATEGORY_LEGEND[3];
+  if (c.includes('运维') || c.includes('配置')) return CATEGORY_LEGEND[4];
+  if (c.includes('生产') || c.includes('数据')) return CATEGORY_LEGEND[5];
+  return CATEGORY_LEGEND[6];
 }
 
 export function getProjectDotColor(project) {
-  const palette = ['#818cf8', '#22d3ee', '#34d399', '#f472b6', '#fbbf24', '#a78bfa'];
+  const palette = ['#60a5fa', '#22d3ee', '#34d399', '#a78bfa', '#fbbf24', '#fb7185'];
   let hash = 0;
   for (const ch of String(project || '')) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
   return palette[hash % palette.length];

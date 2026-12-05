@@ -30,6 +30,20 @@ const SECRET_PATTERNS: RegExp[] = [
   /(api[_-]?key|secret|token|password)\s*[:=]\s*['"]?[^\s'"]{8,}['"]?/gi,
 ];
 
+export function parseFlexibleTimestamp(val: unknown): number | null {
+  if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+    // Heuristic: if seconds (10 digits), convert to ms
+    return val < 1e12 ? Math.round(val * 1000) : Math.round(val);
+  }
+  if (typeof val === 'string' && val.trim()) {
+    const trimmed = val.trim();
+    const iso = trimmed.includes('T') ? trimmed : trimmed.replace(' ', 'T');
+    const parsed = Date.parse(iso);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return null;
+}
+
 export function sanitizePrompt(raw: string): string {
   let text = raw.trim();
   for (const pattern of SECRET_PATTERNS) {
@@ -296,7 +310,7 @@ export class ClaudeCodeScanner implements AgentScanner {
         continue;
       }
 
-      const ts = typeof parsed.timestamp === 'number' ? parsed.timestamp : 0;
+      const ts = parseFlexibleTimestamp(parsed.timestamp) ?? 0;
       if (ts <= sinceTimestamp) continue;
 
       const display = typeof parsed.display === 'string' ? parsed.display.trim() : '';
@@ -339,10 +353,10 @@ export class ClaudeCodeScanner implements AgentScanner {
         if (!file.isFile() || !file.name.endsWith('.jsonl')) continue;
         const filePath = path.join(dirPath, file.name);
 
-        // Quick mtime skip: if file wasn't modified after sinceTimestamp, skip reading it
+        // Quick mtime skip: if file wasn't modified after sinceTimestamp (with 60s safety margin), skip reading it
         try {
           const stat = fs.statSync(filePath);
-          if (stat.mtimeMs <= sinceTimestamp) continue;
+          if (stat.mtimeMs < sinceTimestamp - 60_000) continue;
         } catch {
           continue;
         }
@@ -385,12 +399,7 @@ export class ClaudeCodeScanner implements AgentScanner {
 
           if (parsed.type !== 'user' || parsed.isMeta || parsed.isSidechain) continue;
 
-          const ts =
-            typeof parsed.timestamp === 'string'
-              ? Date.parse(parsed.timestamp)
-              : typeof parsed.timestamp === 'number'
-                ? parsed.timestamp
-                : 0;
+          const ts = parseFlexibleTimestamp(parsed.timestamp) ?? 0;
           if (!Number.isFinite(ts) || ts <= sinceTimestamp) continue;
 
           const text = extractTextFromMessageContent(parsed.message?.content);
@@ -426,15 +435,24 @@ export class ClaudeCodeScanner implements AgentScanner {
       this.scanProjectSessions(sinceTimestamp),
     ]);
 
-    // Deduplicate entries that appear in both history.jsonl and projects/*/*.jsonl
-    const seen = new Set<string>();
+    // Deduplicate entries that appear in both projects/*/*.jsonl and history.jsonl,
+    // preferring project session entries (which carry touchedProjects) and merging touchedProjects on collision.
+    const seen = new Map<string, RawActivity>();
     const merged: RawActivity[] = [];
 
-    for (const act of [...historyActs, ...projectActs]) {
+    for (const act of [...projectActs, ...historyActs]) {
       const bucket = Math.floor(act.timestamp / 5000);
       const key = `${act.sessionId}:${bucket}:${act.userPrompt.slice(0, 64)}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
+      const existing = seen.get(key);
+      if (existing) {
+        const touchedSet = new Set([
+          ...(existing.touchedProjects ?? [existing.project]),
+          ...(act.touchedProjects ?? [act.project]),
+        ]);
+        existing.touchedProjects = [...touchedSet];
+        continue;
+      }
+      seen.set(key, act);
       merged.push(act);
     }
 

@@ -2,7 +2,7 @@ import 'dotenv/config';
 import os from 'node:os';
 import path from 'node:path';
 
-function expandHome(inputPath: string): string {
+export function expandHome(inputPath: string): string {
   if (inputPath === '~') return os.homedir();
   if (inputPath.startsWith('~/')) {
     return path.join(os.homedir(), inputPath.slice(2));
@@ -10,28 +10,42 @@ function expandHome(inputPath: string): string {
   return inputPath;
 }
 
-export const config = {
-  port: Number(process.env.PORT ?? 3456),
-  webUiUrl: process.env.WEB_UI_URL ?? 'http://localhost:3456',
-  dbPath: path.resolve(process.cwd(), 'data', 'worklog.db'),
+export interface RawAppSettings {
+  webUiUrl: string;
+  claudeHistoryPath: string;
+  claudeProjectsDir: string;
+  orcaConfigDir: string;
+  piSessionsDir: string;
+  gitScanDirs: string[];
+  gitAuthors: string[];
+  blockGapMinutes: number;
+  openaiApiKey: string;
+  openaiBaseUrl: string;
+  openaiModel: string;
+  feishuWebhookUrl: string;
+  feishuWebhookSecret: string;
+  feishuAppId: string;
+  feishuAppSecret: string;
+  feishuBitableAppToken: string;
+  feishuBitableTableId: string;
+  cronSchedule: string;
+  cronScanAnalyze: boolean;
+  cronScanNotify: boolean;
+  dailyReportCron: string;
+}
 
-  claudeHistoryPath: expandHome(
-    process.env.CLAUDE_HISTORY_PATH ?? '~/.claude/history.jsonl',
-  ),
-  claudeProjectsDir: expandHome(
-    process.env.CLAUDE_PROJECTS_DIR ?? '~/.claude/projects',
-  ),
-  orcaConfigDir: expandHome(
-    process.env.ORCA_CONFIG_DIR ?? '~/.config/orca',
-  ),
-  piSessionsDir: expandHome(
-    process.env.PI_SESSIONS_DIR ?? '~/.pi/agent/sessions',
-  ),
+export type RuntimeAppConfig = RawAppSettings;
+
+export const envDefaultSettings: RawAppSettings = {
+  webUiUrl: process.env.WEB_UI_URL ?? 'http://localhost:3456',
+  claudeHistoryPath: process.env.CLAUDE_HISTORY_PATH ?? '~/.claude/history.jsonl',
+  claudeProjectsDir: process.env.CLAUDE_PROJECTS_DIR ?? '~/.claude/projects',
+  orcaConfigDir: process.env.ORCA_CONFIG_DIR ?? '~/.config/orca',
+  piSessionsDir: process.env.PI_SESSIONS_DIR ?? '~/.pi/agent/sessions',
   gitScanDirs: (process.env.GIT_SCAN_DIRS ?? '')
     .split(',')
     .map((s) => s.trim())
-    .filter(Boolean)
-    .map(expandHome),
+    .filter(Boolean),
   gitAuthors: (process.env.GIT_AUTHORS ?? '')
     .split(',')
     .map((s) => s.trim())
@@ -54,4 +68,18 @@ export const config = {
   cronScanAnalyze: process.env.CRON_SCAN_ANALYZE === 'true',
   cronScanNotify: process.env.CRON_SCAN_NOTIFY === 'true',
   dailyReportCron: process.env.DAILY_REPORT_CRON ?? '30 18 * * *',
+};
+
+export const config = {
+  port: Number(process.env.PORT ?? 3456),
+  dbPath: process.env.DB_PATH
+    ? expandHome(process.env.DB_PATH)
+    : path.resolve(process.cwd(), 'data', 'worklog.db'),
+
+  ...envDefaultSettings,
+  claudeHistoryPath: expandHome(envDefaultSettings.claudeHistoryPath),
+  claudeProjectsDir: expandHome(envDefaultSettings.claudeProjectsDir),
+  orcaConfigDir: expandHome(envDefaultSettings.orcaConfigDir),
+  piSessionsDir: expandHome(envDefaultSettings.piSessionsDir),
+  gitScanDirs: envDefaultSettings.gitScanDirs.map(expandHome),
 };

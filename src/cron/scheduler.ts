@@ -1,5 +1,5 @@
-import cron from 'node-cron';
-import { config } from '../config.js';
+import cron, { type ScheduledTask } from 'node-cron';
+import { getRuntimeConfig } from '../config-store.js';
 import type { WorklogDatabase } from '../db/sqlite.js';
 import {
   runDailyReport,
@@ -7,21 +7,40 @@ import {
   runScanOnly,
 } from '../services/pipeline.js';
 
-export function startCronScheduler(db: WorklogDatabase): void {
-  const scanCron = config.cronSchedule.trim();
+let scanTask: ScheduledTask | null = null;
+let dailyTask: ScheduledTask | null = null;
+
+export function stopCronScheduler(): void {
+  if (scanTask) {
+    scanTask.stop();
+    scanTask = null;
+  }
+  if (dailyTask) {
+    dailyTask.stop();
+    dailyTask = null;
+  }
+}
+
+export function reloadCronScheduler(db: WorklogDatabase): void {
+  stopCronScheduler();
+
+  const cfg = getRuntimeConfig(db);
+
+  const scanCron = cfg.cronSchedule.trim();
   if (scanCron && scanCron.toLowerCase() !== 'off') {
     if (!cron.validate(scanCron)) {
       console.warn(`[cron] 无效的 CRON_SCHEDULE 表达式: "${scanCron}"`);
     } else {
       console.log(
-        `[cron] 已启动定时增量扫描 (${scanCron}, LLM分析=${config.cronScanAnalyze}, 群提醒=${config.cronScanNotify})`,
+        `[cron] 已启动定时增量扫描 (${scanCron}, LLM分析=${cfg.cronScanAnalyze}, 群提醒=${cfg.cronScanNotify})`,
       );
-      cron.schedule(scanCron, async () => {
+      scanTask = cron.schedule(scanCron, async () => {
+        const liveCfg = getRuntimeConfig(db);
         try {
           console.log('[cron] 开始定时增量扫描...');
-          if (config.cronScanAnalyze) {
+          if (liveCfg.cronScanAnalyze) {
             const result = await runScanAndSummarize(db, {
-              notifyBot: config.cronScanNotify,
+              notifyBot: liveCfg.cronScanNotify,
             });
             console.log(
               `[cron] 扫描+整理完成: 原始 ${result.rawCount} 条 -> 新增节点 ${result.insertedItems.length} 条, 提醒: ${result.botMessage}`,
@@ -37,15 +56,17 @@ export function startCronScheduler(db: WorklogDatabase): void {
         }
       });
     }
+  } else {
+    console.log('[cron] 定时增量扫描已关闭');
   }
 
-  const dailyCron = config.dailyReportCron.trim();
+  const dailyCron = cfg.dailyReportCron.trim();
   if (dailyCron && dailyCron.toLowerCase() !== 'off') {
     if (!cron.validate(dailyCron)) {
       console.warn(`[cron] 无效的 DAILY_REPORT_CRON 表达式: "${dailyCron}"`);
     } else {
       console.log(`[cron] 已启动每日日报汇报任务 (${dailyCron})`);
-      cron.schedule(dailyCron, async () => {
+      dailyTask = cron.schedule(dailyCron, async () => {
         try {
           console.log('[cron] 检查当天工作日志并生成日报...');
           const result = await runDailyReport(db, { notify: true });
@@ -55,5 +76,11 @@ export function startCronScheduler(db: WorklogDatabase): void {
         }
       });
     }
+  } else {
+    console.log('[cron] 每日日报定时任务已关闭');
   }
+}
+
+export function startCronScheduler(db: WorklogDatabase): void {
+  reloadCronScheduler(db);
 }

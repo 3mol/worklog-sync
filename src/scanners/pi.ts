@@ -6,6 +6,7 @@ import {
   groupActivitiesIntoBlocks,
   isNoisePrompt,
   normalizeProjectName,
+  parseFlexibleTimestamp,
   sanitizePrompt,
 } from './claude-code.js';
 import type { AgentScanner, RawActivity, ScanResult } from './types.js';
@@ -18,6 +19,7 @@ interface PiSessionRow {
   message?: {
     role?: unknown;
     content?: unknown;
+    timestamp?: unknown;
   };
 }
 
@@ -77,7 +79,7 @@ export class PiScanner implements AgentScanner {
 
         try {
           const stat = fs.statSync(filePath);
-          if (stat.mtimeMs <= sinceTimestamp) continue;
+          if (stat.mtimeMs < sinceTimestamp - 60_000) continue;
         } catch {
           continue;
         }
@@ -145,11 +147,7 @@ export class PiScanner implements AgentScanner {
           if (parsed.message.role !== 'user') continue;
 
           const ts =
-            typeof parsed.timestamp === 'string'
-              ? Date.parse(parsed.timestamp)
-              : typeof parsed.timestamp === 'number'
-                ? parsed.timestamp
-                : 0;
+            parseFlexibleTimestamp(parsed.timestamp ?? parsed.message?.timestamp) ?? 0;
           if (!Number.isFinite(ts) || ts <= sinceTimestamp) continue;
 
           const text = extractPiUserText(parsed.message.content);

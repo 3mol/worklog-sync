@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import type { RawAppSettings } from '../config.js';
 
 export type TimelineStatus = 'draft' | 'reported' | 'ignored';
 
@@ -262,6 +263,43 @@ export class WorklogDatabase {
     return hide;
   }
 
+  getRawSettingsOverrides(): Partial<RawAppSettings> {
+    const stmt = this.db.prepare('SELECT value FROM kv_state WHERE key = ?');
+    const row = stmt.get('app_settings') as { value: string } | undefined;
+    if (!row) return {};
+    try {
+      const parsed = JSON.parse(row.value);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Partial<RawAppSettings>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+
+  setRawSettingsOverrides(overrides: Partial<RawAppSettings>): void {
+    const stmt = this.db.prepare(`
+      INSERT INTO kv_state (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `);
+    stmt.run('app_settings', JSON.stringify(overrides));
+  }
+
+  listKnownProjects(): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT project FROM (
+          SELECT project FROM timeline_items
+          UNION
+          SELECT project FROM raw_activities
+        )
+        WHERE project IS NOT NULL AND project != ''
+        ORDER BY project ASC`,
+      )
+      .all() as Array<{ project: string }>;
+    return rows.map((r) => r.project);
+  }
+
   insertTimelineItems(items: NewTimelineItem[]): TimelineItem[] {
     if (items.length === 0) return [];
     const now = Date.now();
@@ -313,9 +351,17 @@ export class WorklogDatabase {
   listTimelineItems(date?: string): TimelineItem[] {
     const sql = date
       ? 'SELECT * FROM timeline_items WHERE date = ? ORDER BY date DESC, start_time DESC, id DESC'
-      : 'SELECT * FROM timeline_items ORDER BY date DESC, start_time DESC, id DESC LIMIT 200';
+      : 'SELECT * FROM timeline_items ORDER BY date DESC, start_time DESC, id DESC LIMIT 1000';
     const stmt = this.db.prepare(sql);
     const rows = (date ? stmt.all(date) : stmt.all()) as unknown as TimelineRow[];
+    return rows.map(mapRow);
+  }
+
+  listSelectedDraftItems(): TimelineItem[] {
+    const stmt = this.db.prepare(
+      "SELECT * FROM timeline_items WHERE selected = 1 AND status = 'draft' ORDER BY date ASC, start_time ASC",
+    );
+    const rows = stmt.all() as unknown as TimelineRow[];
     return rows.map(mapRow);
   }
 
@@ -436,12 +482,8 @@ export class WorklogDatabase {
     return inserted;
   }
 
-  listRawActivities(date?: string): RawActivityRecord[] {
-    const sql = date
-      ? 'SELECT id, source, session_id, project, touched_projects, timestamp, date, time, user_prompt FROM raw_activities WHERE date = ? ORDER BY timestamp DESC LIMIT 500'
-      : 'SELECT id, source, session_id, project, touched_projects, timestamp, date, time, user_prompt FROM raw_activities ORDER BY timestamp DESC LIMIT 300';
-    const stmt = this.db.prepare(sql);
-    const rows = (date ? stmt.all(date) : stmt.all()) as Array<{
+  private mapRawActivityRows(
+    rows: Array<{
       id: number;
       source: string;
       session_id: string;
@@ -451,8 +493,8 @@ export class WorklogDatabase {
       date: string;
       time: string;
       user_prompt: string;
-    }>;
-
+    }>,
+  ): RawActivityRecord[] {
     return rows.map((r) => ({
       id: r.id,
       source: r.source,
@@ -464,6 +506,32 @@ export class WorklogDatabase {
       time: r.time,
       userPrompt: r.user_prompt,
     }));
+  }
+
+  listRawActivities(date?: string): RawActivityRecord[] {
+    const sql = date
+      ? 'SELECT id, source, session_id, project, touched_projects, timestamp, date, time, user_prompt FROM raw_activities WHERE date = ? ORDER BY timestamp DESC'
+      : 'SELECT id, source, session_id, project, touched_projects, timestamp, date, time, user_prompt FROM raw_activities ORDER BY timestamp DESC LIMIT 1000';
+    const stmt = this.db.prepare(sql);
+    const rows = (date ? stmt.all(date) : stmt.all()) as Parameters<
+      WorklogDatabase['mapRawActivityRows']
+    >[0];
+    return this.mapRawActivityRows(rows);
+  }
+
+  listRawActivitiesSince(sinceTs: number): RawActivityRecord[] {
+    const stmt = this.db.prepare(
+      'SELECT id, source, session_id, project, touched_projects, timestamp, date, time, user_prompt FROM raw_activities WHERE timestamp >= ? ORDER BY timestamp ASC',
+    );
+    const rows = stmt.all(sinceTs) as Parameters<WorklogDatabase['mapRawActivityRows']>[0];
+    return this.mapRawActivityRows(rows);
+  }
+
+  countRawActivitiesByDate(date: string): number {
+    const row = this.db
+      .prepare('SELECT COUNT(*) AS cnt FROM raw_activities WHERE date = ?')
+      .get(date) as { cnt: number } | undefined;
+    return Number(row?.cnt ?? 0);
   }
 
   saveDailyReport(report: {
@@ -535,7 +603,7 @@ export class WorklogDatabase {
   }> {
     const sql = date
       ? 'SELECT date, markdown, item_count, used_llm, pushed, updated_at FROM daily_reports WHERE date = ? ORDER BY date DESC'
-      : 'SELECT date, markdown, item_count, used_llm, pushed, updated_at FROM daily_reports ORDER BY date DESC LIMIT 60';
+      : 'SELECT date, markdown, item_count, used_llm, pushed, updated_at FROM daily_reports ORDER BY date DESC LIMIT 365';
     const stmt = this.db.prepare(sql);
     const rows = (date ? stmt.all(date) : stmt.all()) as Array<{
       date: string;

@@ -1,38 +1,51 @@
 import { html, render } from 'htm/preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { GanttView } from './components/GanttView.js';
-import { TimelineView } from './components/TimelineView.js';
 import { RawStreamView } from './components/RawStreamView.js';
 import { HistoryReportsView } from './components/HistoryReportsView.js';
-import { ReportModal } from './components/ReportModal.js';
+import { SettingsView } from './components/SettingsView.js';
 import { ItemInspectorModal } from './components/ItemInspectorModal.js';
-import { ExcludeConfigModal } from './components/ExcludeConfigModal.js';
 import { getWeekday } from './utils/format.js';
+import {
+  IconAnalyze,
+  IconBan,
+  IconCheck,
+  IconChevronDown,
+  IconGantt,
+  IconLogo,
+  IconReport,
+  IconScan,
+  IconSend,
+  IconSettings,
+  IconStream,
+  IconUpload,
+} from './utils/icons.js';
 
 function App() {
-  const [activeSide, setActiveSide] = useState('B');
-  const [bMode, setBMode] = useState('gantt');
+  const [activeTab, setActiveTab] = useState('gantt');
   const [ganttTwoLine, setGanttTwoLine] = useState(false);
   const [showLegend, setShowLegend] = useState(false);
   const [selectedGanttId, setSelectedGanttId] = useState(null);
 
   const [dates, setDates] = useState([]);
   const [selectedDate, setSelectedDate] = useState('');
+  const [selectedDateRawCount, setSelectedDateRawCount] = useState(0);
   const [keyword, setKeyword] = useState('');
 
   const [health, setHealth] = useState(null);
+  const [configData, setConfigData] = useState(null);
   const [excludeProjects, setExcludeProjects] = useState([]);
   const [hideExcludedProjects, setHideExcludedProjects] = useState(false);
-  const [showExcludeModal, setShowExcludeModal] = useState(false);
+  const [savingConfig, setSavingConfig] = useState(false);
   const [ctxMenu, setCtxMenu] = useState(null);
 
   const [timelineItems, setTimelineItems] = useState([]);
   const [rawItems, setRawItems] = useState([]);
   const [reportItems, setReportItems] = useState([]);
-  const [modalReport, setModalReport] = useState(null);
 
   const [openMenu, setOpenMenu] = useState(null);
   const [scanBusy, setScanBusy] = useState(false);
+  const [reportBusy, setReportBusy] = useState(false);
   const [progress, setProgress] = useState(null);
   const [toast, setToast] = useState(null);
 
@@ -47,47 +60,55 @@ function App() {
     toastTimerRef.current = setTimeout(() => setToast(null), 3500);
   }
 
-  async function loadHealth() {
-    try {
-      const res = await fetch('/api/health');
-      setHealth(await res.json());
-    } catch {
-      // Ignore
-    }
-  }
-
   async function loadConfig() {
     try {
       const res = await fetch('/api/config');
+      if (!res.ok) return;
       const data = await res.json();
+      setConfigData(data);
       setExcludeProjects(data.excludeProjects || []);
       setHideExcludedProjects(Boolean(data.hideExcludedProjects));
+      if (data.health) setHealth(data.health);
     } catch {
       // Ignore
     }
   }
 
-  async function saveConfig(patch) {
-    const res = await fetch('/api/config', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch),
-    });
-    if (!res.ok) {
-      showToast('保存过滤配置失败', true);
-      return;
+  async function saveConfig(patch, successMsg = '配置已保存并立即生效') {
+    setSavingConfig(true);
+    try {
+      const res = await fetch('/api/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || '保存配置失败', true);
+        return false;
+      }
+      setConfigData(data);
+      const savedEx = data.excludeProjects || [];
+      setExcludeProjects(savedEx);
+      setHideExcludedProjects(Boolean(data.hideExcludedProjects));
+      if (data.health) setHealth(data.health);
+
+      const exSet = new Set(savedEx);
+      setTimelineItems((prev) =>
+        prev.map((it) =>
+          exSet.has(it.project) && it.status === 'draft'
+            ? { ...it, selected: false }
+            : it,
+        ),
+      );
+      showToast(successMsg);
+      return true;
+    } catch {
+      showToast('保存配置失败', true);
+      return false;
+    } finally {
+      setSavingConfig(false);
     }
-    const data = await res.json();
-    const saved = data.excludeProjects || [];
-    setExcludeProjects(saved);
-    setHideExcludedProjects(Boolean(data.hideExcludedProjects));
-    const exSet = new Set(saved);
-    setTimelineItems((prev) =>
-      prev.map((it) =>
-        exSet.has(it.project) && it.status === 'draft' ? { ...it, selected: false } : it,
-      ),
-    );
-    showToast('已更新上报过滤配置');
   }
 
   async function loadDates(preferLatest = false) {
@@ -96,30 +117,34 @@ function App() {
       const data = await res.json();
       const list = data.dates || [];
       setDates(list);
-      if (preferLatest && list.length > 0) {
-        setSelectedDate(list[list.length - 1]);
-      } else if (list.length > 0 && !selectedDate) {
-        setSelectedDate(list[list.length - 1]);
+      let resolved = selectedDate;
+      if (list.length > 0 && (preferLatest || !resolved)) {
+        resolved = list[list.length - 1];
+        setSelectedDate(resolved);
       }
+      return resolved;
     } catch {
-      // Ignore
+      return selectedDate;
     }
   }
 
-  async function refreshData(targetSide = activeSide, targetDate = selectedDate) {
+  async function refreshData(targetTab = activeTab, targetDate = selectedDate) {
     const q = targetDate ? `?date=${encodeURIComponent(targetDate)}` : '';
-    if (targetSide === 'B') {
+    if (targetTab === 'gantt') {
       const res = await fetch(`/api/timeline${q}`);
       const data = await res.json();
       setTimelineItems(data.items || []);
-    } else if (targetSide === 'A') {
+      setSelectedDateRawCount(Number(data.rawCount ?? 0));
+    } else if (targetTab === 'raw') {
       const res = await fetch(`/api/raw${q}`);
       const data = await res.json();
       setRawItems(data.items || []);
-    } else {
-      const res = await fetch(`/api/daily-reports${q}`);
+    } else if (targetTab === 'reports') {
+      const res = await fetch('/api/daily-reports');
       const data = await res.json();
       setReportItems(data.reports || []);
+    } else if (targetTab === 'settings') {
+      await loadConfig();
     }
   }
 
@@ -129,30 +154,31 @@ function App() {
       const st = await res.json();
       if (st.scanRunning) {
         setProgress({
-          text: '🔍 正在扫描本地 Claude Code / Orca / pi / Git 记录...',
-          sub: '扫描完成后 A 面将立即更新',
+          text: '正在扫描本地会话与 Git 提交记录',
+          sub: '完成后自动刷新记录',
         });
       } else if (st.analyzeRunning) {
         wasAnalyzeRunningRef.current = true;
         const dayInfo =
           st.analyzeTotalDays > 0
-            ? `（${st.analyzeCurrentDate || ''} · 已完成 ${st.analyzeDoneDays}/${st.analyzeTotalDays} 天）`
-            : `（共 ${st.analyzeBlocksCount} 个时间块）`;
+            ? `${st.analyzeCurrentDate || ''}（${st.analyzeDoneDays}/${st.analyzeTotalDays} 天）`
+            : `${st.analyzeBlocksCount} 个时间块`;
         setProgress({
-          text: `🧠 LLM 正在按天异步整理${dayInfo}`,
-          sub: '每完成一天会自动落库，结束后通知并刷新 B 面',
+          text: `正在按天分析工作时间块 · ${dayInfo}`,
+          sub: '每天分析完成后会自动保存',
         });
       } else {
         if (wasAnalyzeRunningRef.current) {
           wasAnalyzeRunningRef.current = false;
           setProgress(null);
           if (st.lastError) {
-            showToast(st.lastMessage || 'LLM 整理失败', true);
+            showToast(st.lastMessage || '分析失败', true);
           } else {
-            showToast(`✅ ${st.lastMessage || 'LLM 异步整理完成'}`);
+            showToast(st.lastMessage || '分析完成');
           }
-          await loadDates(false);
-          await refreshData();
+          const resolved = await loadDates(false);
+          await loadConfig();
+          await refreshData(activeTab, resolved);
         } else {
           setProgress(null);
         }
@@ -173,7 +199,6 @@ function App() {
   }
 
   useEffect(() => {
-    loadHealth();
     loadConfig();
     loadDates(true);
     pollJobStatus();
@@ -185,8 +210,6 @@ function App() {
     const onKeyDown = (e) => {
       if (e.key === 'Escape') {
         setSelectedGanttId(null);
-        setModalReport(null);
-        setShowExcludeModal(false);
         setOpenMenu(null);
         setCtxMenu(null);
       }
@@ -202,8 +225,8 @@ function App() {
   }, []);
 
   useEffect(() => {
-    refreshData(activeSide, selectedDate);
-  }, [activeSide, selectedDate]);
+    refreshData(activeTab, selectedDate);
+  }, [activeTab, selectedDate]);
 
   useEffect(() => {
     const strip = dateStripRef.current;
@@ -216,27 +239,35 @@ function App() {
     };
     strip.addEventListener('wheel', onWheel, { passive: false });
     return () => strip.removeEventListener('wheel', onWheel);
-  }, []);
+  }, [activeTab]);
 
   useEffect(() => {
     const strip = dateStripRef.current;
-    if (strip && dates.length > 0 && selectedDate === dates[dates.length - 1]) {
-      strip.scrollLeft = strip.scrollWidth;
+    if (!strip || dates.length === 0) return;
+    const activeBtn = strip.querySelector('.date-pill.active');
+    if (activeBtn) {
+      activeBtn.scrollIntoView({ behavior: 'auto', inline: 'nearest', block: 'nearest' });
     }
-  }, [dates]);
+  }, [dates, selectedDate, activeTab]);
 
   async function scanLogs(mode) {
     setScanBusy(true);
     setProgress({
-      text: '🔍 正在扫描 Claude Code / Orca / pi / Git...',
-      sub: '0 Token 扫描，完成后立即更新 A 面',
+      text: '正在扫描 Claude Code / Orca / Pi / Git 记录',
+      sub: '完成后立即更新列表',
     });
     let payload = {};
     if (mode === '7d') {
-      payload = { lookbackHours: 168 };
+      payload = { lookbackDays: 7 };
+    } else if (mode === '30d') {
+      payload = { lookbackDays: 30 };
     } else if (mode === 'today') {
       const now = new Date();
-      const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+      const startOfDay = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate(),
+      ).getTime();
       const hours = Math.max(1, Math.ceil((Date.now() - startOfDay) / 3600000));
       payload = { lookbackHours: hours };
     }
@@ -252,30 +283,35 @@ function App() {
         showToast(data.error || '扫描失败', true);
         return;
       }
-      const skipMsg = data.skippedBlockCount ? `，其中 ${data.skippedBlockCount} 个块已整理` : '';
+      const rangeHint =
+        Array.isArray(data.datesFound) && data.datesFound.length > 0
+          ? `（${data.datesFound[0]} 至 ${data.datesFound[data.datesFound.length - 1]}）`
+          : '';
       showToast(
-        `扫描完成（0 Token）：提取 ${data.rawCount} 条原始记录，待分析 ${data.pendingCount} 个块${skipMsg}`,
+        `扫描完成：提取 ${data.rawCount} 条，新增 ${data.newRawInserted} 条，待分析 ${data.pendingCount} 块${rangeHint}`,
       );
-      await loadDates(true);
-      await refreshData();
+      const nextDate = await loadDates(true);
+      await loadConfig();
+      await refreshData(activeTab, nextDate);
     } finally {
       setProgress(null);
       setScanBusy(false);
     }
   }
 
-  async function triggerAnalyze(range, force = false) {
+  async function triggerAnalyze(range, force = false, explicitDate) {
+    const targetDate = explicitDate !== undefined ? explicitDate : selectedDate;
     const res = await fetch('/api/analyze', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ range, date: selectedDate, force }),
+      body: JSON.stringify({ range, date: targetDate, force }),
     });
     const data = await res.json();
     if (!res.ok) {
-      showToast(data.error || '启动失败', true);
+      showToast(data.error || '启动分析失败', true);
       return;
     }
-    showToast(data.message || '已触发异步分析');
+    showToast(data.message || '已启动分析');
     if (data.started) {
       wasAnalyzeRunningRef.current = true;
       ensurePolling();
@@ -307,23 +343,33 @@ function App() {
     if (res.ok) {
       setTimelineItems((prev) => prev.filter((it) => it.id !== id));
       if (selectedGanttId === id) setSelectedGanttId(null);
-      showToast('已删除');
+      showToast('已删除节点');
     }
   }
 
   async function reportSelected() {
+    const exSet = new Set(excludeProjects);
+    const ids = timelineItems
+      .filter((i) => i.selected && i.status === 'draft' && !exSet.has(i.project))
+      .map((i) => i.id);
+
+    if (ids.length === 0) {
+      showToast('当前没有已勾选的待上报节点', true);
+      return;
+    }
+
     const res = await fetch('/api/report', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
+      body: JSON.stringify({ ids }),
     });
     const data = await res.json();
     if (!res.ok) {
       showToast(data.error || '上报失败', true);
       return;
     }
-    showToast(`成功上报 ${data.reportedCount} 条到飞书多维表格`);
-    refreshData();
+    showToast(`已上报 ${data.reportedCount} 条到飞书多维表格`);
+    refreshData('gantt', selectedDate);
   }
 
   async function notifyBot() {
@@ -337,44 +383,38 @@ function App() {
       showToast(data.error || '推送失败', true);
       return;
     }
-    showToast(data.message || '已触发推送');
+    showToast(data.message || '已发送飞书提醒');
   }
 
-  async function sendDailyReport(targetDate = selectedDate) {
-    setProgress({ text: '📝 正在汇总当天节点生成日报...', sub: '请稍候' });
+  async function generateDailyReportForDate(targetDate, notify = true) {
+    setReportBusy(true);
+    setProgress({
+      text: `正在生成 ${targetDate || '当天'} 工作日报`,
+      sub: notify ? '生成后将推送到飞书' : '仅本地保存',
+    });
     try {
       const res = await fetch('/api/daily-report', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ date: targetDate, notify: true }),
+        body: JSON.stringify({ date: targetDate, notify }),
       });
       const data = await res.json();
       if (!res.ok) {
         showToast(data.error || '日报生成失败', true);
         return;
       }
-      showToast(data.message || '日报处理完成');
-      if (data.report) setModalReport(data.report);
-      refreshData();
+      showToast(data.message || '日报处理完成', !data.hasWorklog);
+      await loadDates(false);
+      await refreshData('reports', selectedDate);
     } finally {
       setProgress(null);
+      setReportBusy(false);
     }
-  }
-
-  async function openSavedDailyReport() {
-    const q = selectedDate ? `?date=${encodeURIComponent(selectedDate)}` : '';
-    const res = await fetch(`/api/daily-report${q}`);
-    const data = await res.json();
-    if (!data.report) {
-      showToast('该日期尚未生成日报，请先点击「🧠 分析 ▾ → 生成今日日报」', true);
-      return;
-    }
-    setModalReport(data.report);
   }
 
   async function copyMarkdown(md) {
     await navigator.clipboard.writeText(md || '');
-    showToast('已复制日报 Markdown 到剪贴板');
+    showToast('已复制日报 Markdown');
   }
 
   const kw = keyword.trim().toLowerCase();
@@ -392,97 +432,85 @@ function App() {
         `${i.project} ${i.source} ${i.userPrompt}`.toLowerCase().includes(kw),
       )
     : rawItems;
-  const filteredReports = kw
-    ? reportItems.filter((r) => `${r.date} ${r.markdown}`.toLowerCase().includes(kw))
-    : reportItems;
 
   const selectedCount = timelineItems.filter(
     (i) => i.selected && i.status === 'draft' && !excludeSet.has(i.project),
   ).length;
   const inspectedItem = timelineItems.find((i) => i.id === selectedGanttId) || null;
+  const targetDayLabel = selectedDate ? selectedDate.slice(5) : '今天';
 
   return html`
     <div class="app-shell">
-      <div class="top-bar">
-        <header>
+      <header class="top-header">
+        <div class="header-left">
           <div class="brand">
-            <h1>Worklog Sync · Agent 工作时间轴</h1>
-            ${health &&
-            html`
-              <div class="badges">
-                <span class="badge ${health.llmConfigured ? 'ok' : ''}">
-                  ${health.llmConfigured ? 'LLM: 已连接' : 'LLM: 本地规则兜底'}
-                </span>
-                <span class="badge ${health.botConfigured ? 'ok' : ''}">
-                  ${health.botConfigured ? '飞书群机器人: 已配置' : '飞书群机器人: 未配置'}
-                </span>
-                <span class="badge ${health.bitableConfigured ? 'ok' : ''}">
-                  ${health.bitableConfigured ? '飞书多维表格: 已配置' : '飞书多维表格: 未配置'}
-                </span>
-              </div>
-            `}
+            <span class="brand-mark"><${IconLogo} /></span>
+            <span>Worklog Sync</span>
           </div>
 
-          <div class="ab-switch" role="tablist">
+          <nav class="top-nav" role="tablist">
             <button
-              class="ab-btn ${activeSide === 'B' ? 'active' : ''}"
-              onClick=${() => setActiveSide('B')}
+              class="nav-tab ${activeTab === 'gantt' ? 'active' : ''}"
+              onClick=${() => setActiveTab('gantt')}
             >
-              ✨ B面 · 智能时间轴
+              <${IconGantt} />
+              甘特图
             </button>
             <button
-              class="ab-btn ${activeSide === 'A' ? 'active' : ''}"
-              onClick=${() => setActiveSide('A')}
+              class="nav-tab ${activeTab === 'raw' ? 'active' : ''}"
+              onClick=${() => setActiveTab('raw')}
             >
-              🧾 A面 · 原始会话流
+              <${IconStream} />
+              原始记录
             </button>
             <button
-              class="ab-btn ${activeSide === 'R' ? 'active' : ''}"
-              onClick=${() => setActiveSide('R')}
+              class="nav-tab ${activeTab === 'reports' ? 'active' : ''}"
+              onClick=${() => setActiveTab('reports')}
             >
-              📅 历史日报
+              <${IconReport} />
+              历史日报
             </button>
-          </div>
-        </header>
+            <button
+              class="nav-tab ${activeTab === 'settings' ? 'active' : ''}"
+              onClick=${() => setActiveTab('settings')}
+            >
+              <${IconSettings} />
+              设置
+            </button>
+          </nav>
+        </div>
 
-        <div class="toolbar">
-          <input
-            type="text"
-            placeholder="搜索项目或内容..."
-            value=${keyword}
-            onInput=${(e) => setKeyword(e.target.value)}
-            style="min-width:190px;"
-          />
-          ${activeSide === 'B' &&
+        <div class="header-right">
+          ${health &&
           html`
-            <div class="sub-switch">
+            <div class="status-pills">
               <button
-                class="sub-btn ${bMode === 'gantt' ? 'active' : ''}"
-                onClick=${() => setBMode('gantt')}
+                class="status-pill ${health.llmConfigured ? 'ok' : ''}"
+                title="点击前往模型配置"
+                onClick=${() => setActiveTab('settings')}
               >
-                📊 甘特图
+                <span class="status-dot"></span>
+                LLM
               </button>
               <button
-                class="sub-btn ${bMode === 'list' ? 'active' : ''}"
-                onClick=${() => setBMode('list')}
+                class="status-pill ${health.botConfigured ? 'ok' : ''}"
+                title="点击前往飞书机器人配置"
+                onClick=${() => setActiveTab('settings')}
               >
-                📜 时间轴
+                <span class="status-dot"></span>
+                机器人
+              </button>
+              <button
+                class="status-pill ${health.bitableConfigured ? 'ok' : ''}"
+                title="点击前往多维表格配置"
+                onClick=${() => setActiveTab('settings')}
+              >
+                <span class="status-dot"></span>
+                多维表
               </button>
             </div>
-            ${bMode === 'gantt' &&
-            html`
-              <button
-                class="btn ${showLegend ? 'primary' : ''}"
-                onClick=${() => setShowLegend((v) => !v)}
-              >
-                🎨 ${showLegend ? '隐藏图例' : '图例'}
-              </button>
-            `}
           `}
-          <button class="btn" onClick=${() => setShowExcludeModal(true)}>
-            ⚙️ 上报过滤${excludeProjects.length ? ` (${excludeProjects.length})` : ''}
-          </button>
-          <div style="flex:1;"></div>
+
           <div class="dropdown">
             <button
               class="btn"
@@ -492,7 +520,9 @@ function App() {
                 setOpenMenu(openMenu === 'scan' ? null : 'scan');
               }}
             >
-              🔍 扫描 ▾
+              <${IconScan} />
+              扫描
+              <${IconChevronDown} />
             </button>
             ${openMenu === 'scan' &&
             html`
@@ -513,11 +543,21 @@ function App() {
                     scanLogs('7d');
                   }}
                 >
-                  扫描 7 天
+                  扫描近 7 天
+                </button>
+                <button
+                  class="dropdown-item"
+                  onClick=${() => {
+                    setOpenMenu(null);
+                    scanLogs('30d');
+                  }}
+                >
+                  扫描近 30 天
                 </button>
               </div>
             `}
           </div>
+
           <div class="dropdown">
             <button
               class="btn primary"
@@ -526,7 +566,9 @@ function App() {
                 setOpenMenu(openMenu === 'analyze' ? null : 'analyze');
               }}
             >
-              🧠 分析 ▾
+              <${IconAnalyze} />
+              分析
+              <${IconChevronDown} />
             </button>
             ${openMenu === 'analyze' &&
             html`
@@ -538,7 +580,7 @@ function App() {
                     triggerAnalyze('today', false);
                   }}
                 >
-                  分析今天（仅增量）
+                  增量分析 ${targetDayLabel}
                 </button>
                 <button
                   class="dropdown-item"
@@ -547,8 +589,9 @@ function App() {
                     triggerAnalyze('today', true);
                   }}
                 >
-                  🔄 重新分析当天（覆盖草稿）
+                  重跑 ${targetDayLabel} 草稿
                 </button>
+                <div class="dropdown-divider"></div>
                 <button
                   class="dropdown-item"
                   onClick=${() => {
@@ -556,101 +599,126 @@ function App() {
                     triggerAnalyze('7d', false);
                   }}
                 >
-                  分析 7 天（仅增量）
+                  增量分析近 7 天
                 </button>
-                <div style="height:1px; background:var(--border); margin:3px 4px;"></div>
                 <button
                   class="dropdown-item"
                   onClick=${() => {
                     setOpenMenu(null);
-                    sendDailyReport(selectedDate);
+                    triggerAnalyze('30d', false);
                   }}
                 >
-                  生成今日日报
+                  增量分析近 30 天
                 </button>
               </div>
             `}
           </div>
-          <button class="btn" onClick=${openSavedDailyReport}>📋 查看日报</button>
         </div>
+      </header>
 
-        ${progress &&
-        html`
-          <div class="progress-banner">
-            <div class="progress-head">
-              <span>${progress.text}</span>
-              <span style="font-size:12px; color:var(--muted);">${progress.sub}</span>
-            </div>
-            <div class="progress-track"><div class="progress-fill"></div></div>
+      ${progress &&
+      html`
+        <div class="progress-strip">
+          <div class="progress-head">
+            <span>${progress.text}</span>
+            <span class="progress-sub">${progress.sub}</span>
           </div>
-        `}
-      </div>
+          <div class="progress-track"><div class="progress-fill"></div></div>
+        </div>
+      `}
 
       <main class="main-page">
-        ${activeSide === 'B' &&
-        (bMode === 'gantt'
-          ? html`<${GanttView}
-              items=${filteredTimeline}
-              twoLine=${ganttTwoLine}
-              onToggleTwoLine=${() => setGanttTwoLine((v) => !v)}
-              showLegend=${showLegend}
-              selectedId=${selectedGanttId}
-              onSelectId=${setSelectedGanttId}
-              excludeProjects=${excludeProjects}
-              onContextMenuProject=${(project, x, y) => setCtxMenu({ project, x, y })}
-            />`
-          : html`<${TimelineView}
-              items=${filteredTimeline}
-              onPatch=${patchItem}
-              onToggleSelect=${toggleSelect}
-              onDelete=${deleteItem}
-            />`)}
-        ${activeSide === 'A' && html`<${RawStreamView} items=${filteredRaw} />`}
-        ${activeSide === 'R' &&
+        ${activeTab === 'gantt' &&
+        html`<${GanttView}
+          items=${filteredTimeline}
+          rawCount=${selectedDateRawCount}
+          selectedDate=${selectedDate}
+          twoLine=${ganttTwoLine}
+          onToggleTwoLine=${() => setGanttTwoLine((v) => !v)}
+          showLegend=${showLegend}
+          onToggleLegend=${() => setShowLegend((v) => !v)}
+          keyword=${keyword}
+          onKeywordChange=${setKeyword}
+          selectedId=${selectedGanttId}
+          onSelectId=${setSelectedGanttId}
+          excludeProjects=${excludeProjects}
+          onContextMenuProject=${(project, x, y) => setCtxMenu({ project, x, y })}
+          onAnalyzeDate=${(d) => triggerAnalyze('today', false, d)}
+          onScan7d=${() => scanLogs('7d')}
+        />`}
+
+        ${activeTab === 'raw' &&
+        html`<${RawStreamView}
+          items=${filteredRaw}
+          selectedDate=${selectedDate}
+          keyword=${keyword}
+          onKeywordChange=${setKeyword}
+          onScan7d=${() => scanLogs('7d')}
+        />`}
+
+        ${activeTab === 'reports' &&
         html`<${HistoryReportsView}
-          reports=${filteredReports}
+          reports=${reportItems}
+          availableDates=${dates}
+          preferredDate=${selectedDate}
+          busy=${reportBusy}
           onCopy=${copyMarkdown}
-          onRegenerate=${sendDailyReport}
+          onGenerate=${generateDailyReportForDate}
+        />`}
+
+        ${activeTab === 'settings' &&
+        html`<${SettingsView}
+          configData=${configData}
+          saving=${savingConfig}
+          onSave=${saveConfig}
         />`}
       </main>
 
-      <footer class="bottom-dock">
-        <div class="date-strip" ref=${dateStripRef} title="可点击或滚轮横向滚动切换日期（按日期从小到大排列）">
-          <button
-            class="date-pill ${selectedDate === '' ? 'active' : ''}"
-            onClick=${() => setSelectedDate('')}
-          >
-            全部日期
-          </button>
-          ${dates.map(
-            (d) => html`
-              <button
-                key=${d}
-                class="date-pill ${selectedDate === d ? 'active' : ''}"
-                onClick=${() => setSelectedDate(d)}
-              >
-                ${d.slice(5)} ${getWeekday(d)}
-              </button>
-            `,
-          )}
-        </div>
-
-        ${activeSide === 'B' &&
-        html`
-          <div class="bottom-actions">
-            <span style="font-size:12.5px; color:var(--muted);">
-              已选 <strong style="color:var(--text);">${selectedCount}</strong> 项
-            </span>
-            <button class="btn" onClick=${() => sendDailyReport(selectedDate)}>
-              📝 生成今日日报
+      ${(activeTab === 'gantt' || activeTab === 'raw') &&
+      html`
+        <footer class="bottom-dock">
+          <div class="date-strip" ref=${dateStripRef}>
+            <button
+              class="date-pill ${selectedDate === '' ? 'active' : ''}"
+              onClick=${() => setSelectedDate('')}
+            >
+              全部日期
             </button>
-            <button class="btn" onClick=${notifyBot}>发送待确认提醒</button>
-            <button class="btn success" onClick=${reportSelected}>
-              上报飞书多维表格
-            </button>
+            ${dates.map(
+              (d) => html`
+                <button
+                  key=${d}
+                  class="date-pill ${selectedDate === d ? 'active' : ''}"
+                  onClick=${() => setSelectedDate(d)}
+                >
+                  ${d.slice(5)} ${getWeekday(d)}
+                </button>
+              `,
+            )}
           </div>
-        `}
-      </footer>
+
+          ${activeTab === 'gantt' &&
+          html`
+            <div class="bottom-actions">
+              <span class="view-meta">
+                已选 <strong style="color:var(--text);">${selectedCount}</strong> 项
+              </span>
+              <button class="btn" onClick=${notifyBot}>
+                <${IconSend} />
+                飞书提醒
+              </button>
+              <button
+                class="btn success"
+                disabled=${selectedCount === 0}
+                onClick=${reportSelected}
+              >
+                <${IconUpload} />
+                上报多维表
+              </button>
+            </div>
+          `}
+        </footer>
+      `}
 
       <${ItemInspectorModal}
         item=${inspectedItem}
@@ -659,20 +727,6 @@ function App() {
         onPatch=${patchItem}
         onToggleSelect=${toggleSelect}
         onDelete=${deleteItem}
-      />
-
-      <${ExcludeConfigModal}
-        open=${showExcludeModal}
-        excludeProjects=${excludeProjects}
-        hideExcludedProjects=${hideExcludedProjects}
-        onClose=${() => setShowExcludeModal(false)}
-        onSaveConfig=${saveConfig}
-      />
-
-      <${ReportModal}
-        report=${modalReport}
-        onClose=${() => setModalReport(null)}
-        onCopy=${copyMarkdown}
       />
 
       ${ctxMenu &&
@@ -687,26 +741,34 @@ function App() {
                 <button
                   class="dropdown-item"
                   onClick=${() => {
-                    saveConfig({
-                      excludeProjects: excludeProjects.filter((p) => p !== ctxMenu.project),
-                    });
+                    saveConfig(
+                      {
+                        excludeProjects: excludeProjects.filter(
+                          (p) => p !== ctxMenu.project,
+                        ),
+                      },
+                      `已恢复「${ctxMenu.project}」上报`,
+                    );
                     setCtxMenu(null);
                   }}
                 >
-                  ✅ 恢复上报「${ctxMenu.project}」
+                  <${IconCheck} />
+                  恢复上报「${ctxMenu.project}」
                 </button>
               `
             : html`
                 <button
                   class="dropdown-item"
                   onClick=${() => {
-                    saveConfig({
-                      excludeProjects: [...excludeProjects, ctxMenu.project],
-                    });
+                    saveConfig(
+                      { excludeProjects: [...excludeProjects, ctxMenu.project] },
+                      `已排除「${ctxMenu.project}」上报`,
+                    );
                     setCtxMenu(null);
                   }}
                 >
-                  🚫 排除上报「${ctxMenu.project}」
+                  <${IconBan} />
+                  排除上报「${ctxMenu.project}」
                 </button>
               `}
         </div>

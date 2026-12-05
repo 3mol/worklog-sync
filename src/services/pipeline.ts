@@ -1,5 +1,5 @@
-import { config } from '../config.js';
-import { WorklogDatabase, type TimelineItem } from '../db/sqlite.js';
+import { getRuntimeConfig } from '../config-store.js';
+import { WorklogDatabase, type RawActivityRecord, type TimelineItem } from '../db/sqlite.js';
 import {
   ClaudeCodeScanner,
   groupActivitiesIntoBlocks,
@@ -20,6 +20,7 @@ import {
 
 export interface PipelineOptions {
   lookbackHours?: number;
+  lookbackDays?: number;
   notifyBot?: boolean;
 }
 
@@ -29,6 +30,8 @@ export interface ScanOnlyResult {
   totalBlockCount: number;
   skippedBlockCount: number;
   pendingBlocks: ActivityBlock[];
+  datesFound: string[];
+  bySource: Record<string, number>;
 }
 
 export interface PipelineResult {
@@ -77,21 +80,36 @@ function getCursorKey(scannerName: string): string {
   return `${scannerName}_last_ts`;
 }
 
+export function getStartOfLocalDay(offsetDays = 0): number {
+  const now = new Date();
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() - offsetDays, 0, 0, 0, 0).getTime();
+}
+
+function formatLocalDate(ts: number): string {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function getTodayLocalDate(): string {
+  return formatLocalDate(Date.now());
+}
+
 export async function runScanOnly(
   db: WorklogDatabase,
   options: PipelineOptions = {},
 ): Promise<ScanOnlyResult> {
   jobStatus.scanRunning = true;
   try {
+    const cfg = getRuntimeConfig(db);
     const scanners: AgentScanner[] = [
       new ClaudeCodeScanner(
-        config.claudeHistoryPath,
-        config.claudeProjectsDir,
-        config.blockGapMinutes,
+        cfg.claudeHistoryPath,
+        cfg.claudeProjectsDir,
+        cfg.blockGapMinutes,
       ),
-      new OrcaScanner(config.orcaConfigDir, config.blockGapMinutes),
-      new PiScanner(config.piSessionsDir, config.blockGapMinutes),
-      new GitScanner(config.gitScanDirs, config.gitAuthors, config.blockGapMinutes),
+      new OrcaScanner(cfg.orcaConfigDir, cfg.blockGapMinutes),
+      new PiScanner(cfg.piSessionsDir, cfg.blockGapMinutes),
+      new GitScanner(cfg.gitScanDirs, cfg.gitAuthors, cfg.blockGapMinutes),
     ];
 
     let totalRawCount = 0;
@@ -100,13 +118,15 @@ export async function runScanOnly(
 
     for (const scanner of scanners) {
       const cursorKey = getCursorKey(scanner.name);
-      let sinceTs = db.getCursor(cursorKey);
+      const existingCursor = db.getCursor(cursorKey);
+      let sinceTs = existingCursor;
 
-      if (typeof options.lookbackHours === 'number' && options.lookbackHours > 0) {
+      if (typeof options.lookbackDays === 'number' && options.lookbackDays > 0) {
+        sinceTs = getStartOfLocalDay(options.lookbackDays);
+      } else if (typeof options.lookbackHours === 'number' && options.lookbackHours > 0) {
         sinceTs = Date.now() - options.lookbackHours * 3600 * 1000;
       } else if (sinceTs === 0) {
-        // First run defaults to last 24 hours so we don't dump months of old history at once
-        sinceTs = Date.now() - 24 * 3600 * 1000;
+        sinceTs = getStartOfLocalDay(1);
       }
 
       const scanResult = await scanner.scan(sinceTs);
@@ -115,7 +135,7 @@ export async function runScanOnly(
 
       if (
         scanResult.latestTimestamp !== null &&
-        (!options.lookbackHours || db.getCursor(cursorKey) === 0)
+        scanResult.latestTimestamp > existingCursor
       ) {
         pendingCursors.push({ key: cursorKey, ts: scanResult.latestTimestamp });
       }
@@ -145,9 +165,18 @@ export async function runScanOnly(
       db.setCursor(cursor.key, cursor.ts);
     }
 
+    const datesSet = new Set<string>();
+    const bySource: Record<string, number> = {};
+    for (const act of dedupedActivities) {
+      datesSet.add(formatLocalDate(act.timestamp));
+      const srcKey = act.source.split('/')[0] || act.source;
+      bySource[srcKey] = (bySource[srcKey] ?? 0) + 1;
+    }
+    const datesFound = [...datesSet].sort();
+
     const allBlocks = groupActivitiesIntoBlocks(
       dedupedActivities,
-      config.blockGapMinutes,
+      cfg.blockGapMinutes,
     );
 
     const pendingBlocks = allBlocks.filter(
@@ -161,6 +190,8 @@ export async function runScanOnly(
       totalBlockCount: allBlocks.length,
       skippedBlockCount,
       pendingBlocks,
+      datesFound,
+      bySource,
     };
   } finally {
     jobStatus.scanRunning = false;
@@ -186,6 +217,8 @@ export async function runAnalyzeBlocks(
     };
   }
 
+  const cfg = getRuntimeConfig(db);
+
   // Group blocks by date so each LLM call processes one day at a time
   const byDate = new Map<string, ActivityBlock[]>();
   for (const block of pendingBlocks) {
@@ -205,9 +238,9 @@ export async function runAnalyzeBlocks(
     options.onDayProgress?.(i, sortedDays.length, date);
 
     const { items: summarized, usedLlm } = await summarizeBlocks(dayBlocks, {
-      apiKey: config.openaiApiKey,
-      baseUrl: config.openaiBaseUrl,
-      model: config.openaiModel,
+      apiKey: cfg.openaiApiKey,
+      baseUrl: cfg.openaiBaseUrl,
+      model: cfg.openaiModel,
     });
     if (usedLlm) anyUsedLlm = true;
 
@@ -224,9 +257,9 @@ export async function runAnalyzeBlocks(
 
   if (options.notifyBot) {
     const res = await sendFeishuBotReminder(insertedItems, {
-      webhookUrl: config.feishuWebhookUrl,
-      webhookSecret: config.feishuWebhookSecret,
-      webUiUrl: config.webUiUrl,
+      webhookUrl: cfg.feishuWebhookUrl,
+      webhookSecret: cfg.feishuWebhookSecret,
+      webUiUrl: cfg.webUiUrl,
     });
     botNotified = res.sent;
     botMessage = res.message;
@@ -262,7 +295,7 @@ export function triggerAsyncAnalyze(
   jobStatus.analyzeDoneDays = 0;
   jobStatus.analyzeCurrentDate = null;
   jobStatus.lastError = null;
-  jobStatus.lastMessage = `正在按天异步分析（共 ${distinctDays} 天 / ${pendingBlocks.length} 个时间块）...`;
+  jobStatus.lastMessage = `正在按天分析（共 ${distinctDays} 天 / ${pendingBlocks.length} 个时间块）`;
 
   void (async () => {
     try {
@@ -277,11 +310,11 @@ export function triggerAsyncAnalyze(
       });
       jobStatus.lastInsertedCount = res.insertedItems.length;
       jobStatus.lastCompletedAt = Date.now();
-      jobStatus.lastMessage = `LLM 按天整理完成（${distinctDays} 天）：新增 ${res.insertedItems.length} 个时间轴节点`;
+      jobStatus.lastMessage = `分析完成（${distinctDays} 天）：新增 ${res.insertedItems.length} 个节点`;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       jobStatus.lastError = msg;
-      jobStatus.lastMessage = `LLM 整理失败: ${msg}`;
+      jobStatus.lastMessage = `分析失败: ${msg}`;
     } finally {
       jobStatus.analyzeRunning = false;
       jobStatus.analyzeBlocksCount = 0;
@@ -296,16 +329,22 @@ export function triggerAsyncAnalyze(
 
 export function getPendingBlocksFromDb(
   db: WorklogDatabase,
-  options: { date?: string; lookbackHours?: number } = {},
+  options: { date?: string; lookbackHours?: number; lookbackDays?: number } = {},
 ): ActivityBlock[] {
-  const raw = db.listRawActivities(options.date);
-  const cutoff =
-    typeof options.lookbackHours === 'number' && options.lookbackHours > 0
-      ? Date.now() - options.lookbackHours * 3600 * 1000
-      : 0;
+  const cfg = getRuntimeConfig(db);
 
-  const filtered = cutoff > 0 ? raw.filter((r) => r.timestamp >= cutoff) : raw;
-  const activities: RawActivity[] = filtered.map((r) => ({
+  let records: RawActivityRecord[];
+  if (options.date) {
+    records = db.listRawActivities(options.date);
+  } else if (typeof options.lookbackDays === 'number' && options.lookbackDays > 0) {
+    records = db.listRawActivitiesSince(getStartOfLocalDay(options.lookbackDays));
+  } else if (typeof options.lookbackHours === 'number' && options.lookbackHours > 0) {
+    records = db.listRawActivitiesSince(Date.now() - options.lookbackHours * 3600 * 1000);
+  } else {
+    records = db.listRawActivitiesSince(0);
+  }
+
+  const activities: RawActivity[] = records.map((r) => ({
     source: r.source,
     sessionId: r.sessionId,
     project: r.project,
@@ -313,7 +352,7 @@ export function getPendingBlocksFromDb(
     timestamp: r.timestamp,
     userPrompt: r.userPrompt,
   }));
-  const allBlocks = groupActivitiesIntoBlocks(activities, config.blockGapMinutes);
+  const allBlocks = groupActivitiesIntoBlocks(activities, cfg.blockGapMinutes);
   return allBlocks.filter(
     (b) => !db.hasTimelineCoverage(b.date, b.project, b.startTime, b.endTime),
   );
@@ -355,14 +394,6 @@ export async function runScanAndSummarize(
   };
 }
 
-function getTodayLocalDate(): string {
-  const now = new Date();
-  const yyyy = now.getFullYear();
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const dd = String(now.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
-}
-
 export interface DailyReportResult {
   date: string;
   hasWorklog: boolean;
@@ -375,12 +406,16 @@ export async function runDailyReport(
   db: WorklogDatabase,
   options: { date?: string; notify?: boolean } = {},
 ): Promise<DailyReportResult> {
-  const targetDate = options.date || getTodayLocalDate();
+  const todayStr = getTodayLocalDate();
+  const targetDate = options.date || todayStr;
+  const cfg = getRuntimeConfig(db);
 
-  // 1. 先做一次增量扫描（采集最新 A 面记录）
-  await runScanOnly(db);
+  // 1. Only run incremental scan when generating today's report
+  if (targetDate === todayStr) {
+    await runScanOnly(db);
+  }
 
-  // 2. 查出目标日期所有尚未生成 B 面节点的时间块，补齐 B 面数据
+  // 2. Fill in any uncovered blocks for targetDate before summarizing
   const pendingBlocks = getPendingBlocksFromDb(db, { date: targetDate });
   if (pendingBlocks.length > 0) {
     await runAnalyzeBlocks(db, pendingBlocks, { notifyBot: false });
@@ -402,9 +437,9 @@ export async function runDailyReport(
   }
 
   const report = await generateDailyReport(targetDate, todayItems, {
-    apiKey: config.openaiApiKey,
-    baseUrl: config.openaiBaseUrl,
-    model: config.openaiModel,
+    apiKey: cfg.openaiApiKey,
+    baseUrl: cfg.openaiBaseUrl,
+    model: cfg.openaiModel,
   });
 
   if (options.notify === false) {
@@ -425,9 +460,9 @@ export async function runDailyReport(
   }
 
   const pushRes = await sendFeishuDailyReport(report, {
-    webhookUrl: config.feishuWebhookUrl,
-    webhookSecret: config.feishuWebhookSecret,
-    webUiUrl: config.webUiUrl,
+    webhookUrl: cfg.feishuWebhookUrl,
+    webhookSecret: cfg.feishuWebhookSecret,
+    webUiUrl: cfg.webUiUrl,
   });
 
   db.saveDailyReport({

@@ -4,6 +4,13 @@ import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { config } from './config.js';
+import {
+  ConfigValidationError,
+  getHealthStatus,
+  getPublicConfigResponse,
+  getRuntimeConfig,
+  updateConfigFromPayload,
+} from './config-store.js';
 import { WorklogDatabase } from './db/sqlite.js';
 import {
   getJobStatus,
@@ -14,7 +21,7 @@ import {
 } from './services/pipeline.js';
 import { reportToFeishuBitable } from './integrations/feishu-bitable.js';
 import { sendFeishuBotReminder } from './integrations/feishu-bot.js';
-import { startCronScheduler } from './cron/scheduler.js';
+import { reloadCronScheduler, startCronScheduler } from './cron/scheduler.js';
 
 const db = new WorklogDatabase(config.dbPath);
 const app = new Hono();
@@ -32,17 +39,7 @@ const UpdatePatchSchema = z.object({
 });
 
 app.get('/api/health', (c) => {
-  return c.json({
-    ok: true,
-    llmConfigured: Boolean(config.openaiApiKey),
-    botConfigured: Boolean(config.feishuWebhookUrl),
-    bitableConfigured: Boolean(
-      config.feishuAppId &&
-        config.feishuAppSecret &&
-        config.feishuBitableAppToken &&
-        config.feishuBitableTableId,
-    ),
-  });
+  return c.json(getHealthStatus(db));
 });
 
 app.get('/api/dates', (c) => {
@@ -50,44 +47,37 @@ app.get('/api/dates', (c) => {
 });
 
 app.get('/api/config', (c) => {
-  return c.json({
-    excludeProjects: db.getExcludeProjects(),
-    hideExcludedProjects: db.getHideExcludedProjects(),
-  });
+  return c.json(getPublicConfigResponse(db));
 });
 
 app.put('/api/config', async (c) => {
-  const body = (await c.req.json().catch(() => null)) as {
-    excludeProjects?: unknown;
-    hideExcludedProjects?: unknown;
-  } | null;
+  const body = await c.req.json().catch(() => null);
   if (!body) {
     return c.json({ error: 'Invalid JSON body' }, 400);
   }
 
-  if (body.excludeProjects !== undefined) {
-    if (!Array.isArray(body.excludeProjects)) {
-      return c.json({ error: 'excludeProjects must be an array of strings' }, 400);
+  try {
+    const { cronChanged, response } = updateConfigFromPayload(db, body);
+    if (cronChanged) {
+      reloadCronScheduler(db);
     }
-    db.setExcludeProjects(
-      body.excludeProjects.filter((x): x is string => typeof x === 'string'),
-    );
+    return c.json(response);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (err instanceof ConfigValidationError) {
+      return c.json({ error: msg }, 400);
+    }
+    return c.json({ error: msg }, 500);
   }
-
-  if (typeof body.hideExcludedProjects === 'boolean') {
-    db.setHideExcludedProjects(body.hideExcludedProjects);
-  }
-
-  return c.json({
-    excludeProjects: db.getExcludeProjects(),
-    hideExcludedProjects: db.getHideExcludedProjects(),
-  });
 });
 
 app.get('/api/timeline', (c) => {
   const date = c.req.query('date') || undefined;
   const items = db.listTimelineItems(date);
-  return c.json({ items });
+  return c.json({
+    items,
+    rawCount: date ? db.countRawActivitiesByDate(date) : undefined,
+  });
 });
 
 app.get('/api/raw', (c) => {
@@ -104,9 +94,11 @@ app.post('/api/scan', async (c) => {
   try {
     const body = (await c.req.json().catch(() => ({}))) as {
       lookbackHours?: number;
+      lookbackDays?: number;
     };
     const scanRes = await runScanOnly(db, {
       lookbackHours: body.lookbackHours,
+      lookbackDays: body.lookbackDays,
     });
 
     return c.json({
@@ -115,6 +107,8 @@ app.post('/api/scan', async (c) => {
       totalBlockCount: scanRes.totalBlockCount,
       skippedBlockCount: scanRes.skippedBlockCount,
       pendingCount: scanRes.pendingBlocks.length,
+      datesFound: scanRes.datesFound,
+      bySource: scanRes.bySource,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -125,7 +119,7 @@ app.post('/api/scan', async (c) => {
 app.post('/api/analyze', async (c) => {
   try {
     const body = (await c.req.json().catch(() => ({}))) as {
-      range?: 'today' | '7d';
+      range?: 'today' | '7d' | '30d' | 'all';
       date?: string;
       force?: boolean;
       notifyBot?: boolean;
@@ -135,20 +129,26 @@ app.post('/api/analyze', async (c) => {
     const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     const targetDate = body.date || todayStr;
 
-    if (body.force && body.range !== '7d') {
+    if (body.force && (!body.range || body.range === 'today')) {
       db.deleteDraftItemsByDate(targetDate);
     }
 
-    const pendingBlocks =
-      body.range === '7d'
-        ? getPendingBlocksFromDb(db, { lookbackHours: 168 })
-        : getPendingBlocksFromDb(db, { date: targetDate });
+    let pendingBlocks;
+    if (body.range === '7d') {
+      pendingBlocks = getPendingBlocksFromDb(db, { lookbackDays: 7 });
+    } else if (body.range === '30d') {
+      pendingBlocks = getPendingBlocksFromDb(db, { lookbackDays: 30 });
+    } else if (body.range === 'all') {
+      pendingBlocks = getPendingBlocksFromDb(db, {});
+    } else {
+      pendingBlocks = getPendingBlocksFromDb(db, { date: targetDate });
+    }
 
     if (pendingBlocks.length === 0) {
       return c.json({
         started: false,
         blocksCount: 0,
-        message: '没有待分析的新时间块（已全部整理或暂无原始会话，请先扫描）',
+        message: '没有待分析的时间块（已全部整理或暂无原始记录）',
       });
     }
     const job = triggerAsyncAnalyze(db, pendingBlocks, {
@@ -157,8 +157,8 @@ app.post('/api/analyze', async (c) => {
     return c.json({
       ...job,
       message: job.started
-        ? `已启动异步 LLM ${body.force ? '重新' : ''}分析（共 ${job.blocksCount} 个时间块）`
-        : '已有 LLM 分析任务正在运行中',
+        ? `已启动${body.force ? '重新' : ''}分析（${job.blocksCount} 个时间块）`
+        : '已有分析任务正在运行',
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -202,18 +202,19 @@ app.post('/api/report', async (c) => {
     const items = (
       ids.length > 0
         ? db.getItemsByIds(ids).filter((i) => i.status !== 'reported')
-        : db.listTimelineItems().filter((i) => i.selected && i.status === 'draft')
+        : db.listSelectedDraftItems()
     ).filter((i) => !excludeSet.has(i.project));
 
     if (items.length === 0) {
       return c.json({ error: '没有可上报的待确认记录（已排除过滤项目）' }, 400);
     }
 
+    const cfg = getRuntimeConfig(db);
     const res = await reportToFeishuBitable(items, {
-      appId: config.feishuAppId,
-      appSecret: config.feishuAppSecret,
-      appToken: config.feishuBitableAppToken,
-      tableId: config.feishuBitableTableId,
+      appId: cfg.feishuAppId,
+      appSecret: cfg.feishuAppSecret,
+      appToken: cfg.feishuBitableAppToken,
+      tableId: cfg.feishuBitableTableId,
     });
 
     db.markItemsReported(res.records);
@@ -227,14 +228,16 @@ app.post('/api/report', async (c) => {
 app.post('/api/notify', async (c) => {
   try {
     const body = (await c.req.json().catch(() => ({}))) as { date?: string };
+    const excludeSet = new Set(db.getExcludeProjects());
     const items = db
       .listTimelineItems(body.date || undefined)
-      .filter((i) => i.status === 'draft');
+      .filter((i) => i.status === 'draft' && !excludeSet.has(i.project));
 
+    const cfg = getRuntimeConfig(db);
     const res = await sendFeishuBotReminder(items, {
-      webhookUrl: config.feishuWebhookUrl,
-      webhookSecret: config.feishuWebhookSecret,
-      webUiUrl: config.webUiUrl,
+      webhookUrl: cfg.feishuWebhookUrl,
+      webhookSecret: cfg.feishuWebhookSecret,
+      webUiUrl: cfg.webUiUrl,
     });
     return c.json(res);
   } catch (err) {

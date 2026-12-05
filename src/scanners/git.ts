@@ -25,7 +25,7 @@ const SKIP_DIRS = new Set([
   '.venv',
 ]);
 
-function findGitRepos(roots: string[], maxDepth = 2): string[] {
+function findGitRepos(roots: string[], maxDepth = 3): string[] {
   const repos: string[] = [];
   const seenCommonDirs = new Set<string>();
 
@@ -96,6 +96,10 @@ function findGitRepos(roots: string[], maxDepth = 2): string[] {
   return repos;
 }
 
+function normalizeAuthorToken(s: string): string {
+  return s.toLowerCase().replace(/[\s_-]+/g, '');
+}
+
 export class GitScanner implements AgentScanner {
   readonly name = 'git';
 
@@ -109,9 +113,17 @@ export class GitScanner implements AgentScanner {
     if (this.authors.length === 0) return true;
     const nameLower = authorName.toLowerCase();
     const emailLower = authorEmail.toLowerCase();
+    const normName = normalizeAuthorToken(authorName);
     return this.authors.some((target) => {
       const t = target.toLowerCase();
-      return nameLower === t || emailLower === t || nameLower.includes(t);
+      const normT = normalizeAuthorToken(target);
+      return (
+        nameLower === t ||
+        emailLower === t ||
+        nameLower.includes(t) ||
+        emailLower.includes(t) ||
+        (normT.length >= 3 && (normName === normT || normName.includes(normT)))
+      );
     });
   }
 
@@ -129,7 +141,8 @@ export class GitScanner implements AgentScanner {
       return { activities: [], blocks: [], latestTimestamp: null };
     }
 
-    const sinceIso = new Date(Math.max(0, sinceTimestamp - 1000)).toISOString();
+    // Add 24h buffer to --since so git committer-date pruning never drops commits with older committer dates
+    const sinceIso = new Date(Math.max(0, sinceTimestamp - 24 * 3600 * 1000)).toISOString();
     const activities: RawActivity[] = [];
     const seenHashes = new Set<string>();
 
@@ -177,8 +190,16 @@ export class GitScanner implements AgentScanner {
             userPrompt: sanitizePrompt(msg),
           });
         }
-      } catch {
-        // Skip repos with no commits or unreadable git history
+      } catch (err) {
+        const stderr =
+          err && typeof err === 'object' && 'stderr' in err
+            ? String((err as { stderr?: unknown }).stderr ?? '')
+            : err instanceof Error
+              ? err.message
+              : String(err);
+        if (!stderr.includes('does not have any commits yet')) {
+          console.warn(`[git-scanner] 读取仓库 ${repoDir} 失败:`, stderr.trim());
+        }
       }
     }
 

@@ -2,17 +2,17 @@ import { html } from 'htm/preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   CATEGORY_LEGEND,
-  getCategoryColor,
+  getCategoryStyle,
   getProjectDotColor,
   getWeekday,
   timeToMinutes,
 } from '../utils/format.js';
+import { IconCheck, IconPalette, IconSearch } from '../utils/icons.js';
 
 function DayGanttCard({
   date,
   items,
   twoLine,
-  onToggleTwoLine,
   selectedId,
   onSelectId,
   excludeSet,
@@ -51,9 +51,9 @@ function DayGanttCard({
 
   const pxPerHour = 170;
   const trackWidthPx = Math.max(1200, (maxHour - minHour) * pxPerHour);
-  const gridWidthPx = 190 + trackWidthPx;
-  const rowStep = twoLine ? 62 : 34;
-  const minTrackHeight = twoLine ? 64 : 38;
+  const gridWidthPx = 184 + trackWidthPx;
+  const rowStep = twoLine ? 58 : 34;
+  const minTrackHeight = twoLine ? 62 : 38;
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -95,22 +95,18 @@ function DayGanttCard({
 
   return html`
     <section class=${singleDayMode ? 'day-group' : 'day-group-multi'}>
-      <div class="day-header-row">
-        <div class="day-header">
-          <span class="day-date">${date} · ${getWeekday(date)}</span>
-          <span class="day-meta">
-            ${lanes.size} 个项目 · ${items.length} 个节点（可拖动时间轴，右键项目名可过滤上报）
-          </span>
+      ${!singleDayMode &&
+      html`
+        <div class="multi-day-head">
+          <span class="view-title">${date} · ${getWeekday(date)}</span>
+          <span class="view-meta">${lanes.size} 项目 · ${items.length} 条</span>
         </div>
-        <button class="btn" onClick=${onToggleTwoLine}>
-          ${twoLine ? '↕️ 行高：2行（切回1行）' : '↕️ 行高：1行（切换2行）'}
-        </button>
-      </div>
+      `}
       <div class="gantt-card ${twoLine ? 'two-line' : ''}">
         <div class="gantt-scroll ${dragging ? 'dragging' : ''}" ref=${scrollRef}>
           <div class="gantt-grid" style="width:${gridWidthPx}px;">
             <div class="gantt-axis">
-              <div class="gantt-axis-label">项目泳道 (右键过滤)</div>
+              <div class="gantt-axis-label">项目</div>
               <div class="gantt-ticks">
                 ${ticks.map(
                   (t) =>
@@ -145,7 +141,7 @@ function DayGanttCard({
                 <div class="gantt-lane" key=${proj}>
                   <div
                     class="gantt-lane-name ${isExcluded ? 'excluded' : ''}"
-                    title="${proj}${isExcluded ? '（已排除上报，右键可恢复）' : '（右键可排除上报）'}"
+                    title=${proj}
                     onContextMenu=${(e) => {
                       e.preventDefault();
                       onContextMenuProject(proj, e.clientX, e.clientY);
@@ -153,13 +149,12 @@ function DayGanttCard({
                   >
                     <span
                       class="gantt-lane-dot"
-                      style="background:${isExcluded ? '#64748b' : getProjectDotColor(proj)};"
+                      style="background:${isExcluded ? '#52525b' : getProjectDotColor(proj)};"
                     ></span>
-                    <span style="overflow:hidden; text-overflow:ellipsis;">
-                      ${isExcluded ? '🚫 ' : ''}${proj}
-                    </span>
+                    <span style="overflow:hidden; text-overflow:ellipsis;">${proj}</span>
+                    ${isExcluded && html`<span class="lane-tag-muted">不上报</span>`}
                     ${hasPending &&
-                    html`<span class="pending-bang" title="该项目存在未上报节点">!</span>`}
+                    html`<span class="pending-bang" title="存在待上报节点">!</span>`}
                   </div>
                   <div class="gantt-track" style="height:${trackHeight}px;">
                     ${ticks.map(
@@ -171,22 +166,23 @@ function DayGanttCard({
                         (p) => p && p !== it.project,
                       );
                       const tip = `${it.startTime}-${it.endTime} | ${it.title}${
-                        isExcluded ? ' | [不上报]' : ''
-                      }${extra.length ? ' | 跨项目: ' + extra.join(', ') : ''}`;
+                        isExcluded ? ' | 不上报' : ''
+                      }${extra.length ? ' | 涉及: ' + extra.join(', ') : ''}`;
                       const topPx = 5 + rowIdx * rowStep;
+                      const catStyle = isExcluded
+                        ? CATEGORY_LEGEND[7]
+                        : getCategoryStyle(it.category);
                       return html`
                         <div
                           key=${it.id}
                           class="gantt-bar ${it.status} ${isExcluded ? 'excluded' : ''} ${selectedId === it.id ? 'active-bar' : ''}"
-                          style="left:${leftPx}px; width:${widthPx}px; top:${topPx}px; background:${getCategoryColor(
-                            it.category,
-                          )};"
+                          style="left:${leftPx}px; width:${widthPx}px; top:${topPx}px; background:${catStyle.bg}; border-color:${catStyle.border}; border-left-color:${catStyle.accent};"
                           title=${tip}
                           onClick=${() => onSelectId(selectedId === it.id ? null : it.id)}
                         >
-                          <span class="gantt-bar-text">
-                            ${it.status === 'reported' ? '✅ ' : ''}${it.title}
-                          </span>
+                          ${it.status === 'reported' &&
+                          html`<span class="gantt-bar-check"><${IconCheck} /></span>`}
+                          <span class="gantt-bar-text">${it.title}</span>
                         </div>
                       `;
                     })}
@@ -203,70 +199,150 @@ function DayGanttCard({
 
 export function GanttView({
   items,
+  rawCount,
+  selectedDate,
   twoLine,
   onToggleTwoLine,
   showLegend,
+  onToggleLegend,
+  keyword,
+  onKeywordChange,
   selectedId,
   onSelectId,
   excludeProjects,
   onContextMenuProject,
+  onAnalyzeDate,
+  onScan7d,
 }) {
   const excludeSet = new Set(excludeProjects || []);
-
-  if (!items || items.length === 0) {
-    return html`
-      <div class="empty">
-        暂无时间轴节点，请点击「🔍 扫描 ▾」采集记录后，再点击「🧠 分析 ▾」生成时间轴。
-      </div>
-    `;
-  }
-
   const groups = new Map();
-  for (const item of items) {
+  for (const item of items || []) {
     if (!groups.has(item.date)) groups.set(item.date, []);
     groups.get(item.date).push(item);
   }
   const entries = Array.from(groups.entries());
   const singleDayMode = entries.length === 1;
+  const projectCount = new Set((items || []).map((i) => i.project)).size;
+
+  const heading = selectedDate
+    ? `${selectedDate} · ${getWeekday(selectedDate)}`
+    : '全部日期';
+
+  let body;
+  if (!items || items.length === 0) {
+    if (keyword && keyword.trim()) {
+      body = html`
+        <div class="empty-state">
+          <p>没有匹配「${keyword.trim()}」的工作记录</p>
+          <button class="btn" onClick=${() => onKeywordChange('')}>清除筛选</button>
+        </div>
+      `;
+    } else if (selectedDate && rawCount > 0) {
+      body = html`
+        <div class="empty-state">
+          <p>${selectedDate} 已有 ${rawCount} 条原始记录，尚未汇总成时间块</p>
+          <button class="btn primary" onClick=${() => onAnalyzeDate(selectedDate)}>
+            分析当天记录
+          </button>
+        </div>
+      `;
+    } else {
+      body = html`
+        <div class="empty-state">
+          <p>当前日期暂无工作记录</p>
+          <button class="btn" onClick=${onScan7d}>扫描近 7 天</button>
+        </div>
+      `;
+    }
+  } else {
+    body = html`
+      <div class=${singleDayMode ? 'main-page' : 'scroll-pane'}>
+        ${entries.map(
+          ([date, dayItems]) => html`
+            <${DayGanttCard}
+              key=${date}
+              date=${date}
+              items=${dayItems}
+              twoLine=${twoLine}
+              selectedId=${selectedId}
+              onSelectId=${onSelectId}
+              excludeSet=${excludeSet}
+              onContextMenuProject=${onContextMenuProject}
+              singleDayMode=${singleDayMode}
+            />
+          `,
+        )}
+      </div>
+    `;
+  }
 
   return html`
-    <div class=${singleDayMode ? 'main-page' : 'scroll-pane'}>
+    <div class="main-page">
+      <div class="view-bar">
+        <div class="view-bar-left">
+          <span class="view-title">${heading}</span>
+          <span class="view-meta">${projectCount} 项目 · ${items.length} 条</span>
+          <div class="search-box">
+            <span class="search-box-icon"><${IconSearch} /></span>
+            <input
+              type="text"
+              placeholder="搜索项目或内容..."
+              value=${keyword}
+              onInput=${(e) => onKeywordChange(e.target.value)}
+            />
+          </div>
+        </div>
+        <div class="view-bar-right">
+          <div class="seg-control" role="group" aria-label="行高切换">
+            <button
+              class="seg-btn ${!twoLine ? 'active' : ''}"
+              onClick=${() => twoLine && onToggleTwoLine()}
+            >
+              紧凑
+            </button>
+            <button
+              class="seg-btn ${twoLine ? 'active' : ''}"
+              onClick=${() => !twoLine && onToggleTwoLine()}
+            >
+              双行
+            </button>
+          </div>
+          <button
+            class="btn ${showLegend ? 'active-toggle' : ''}"
+            onClick=${onToggleLegend}
+          >
+            <${IconPalette} />
+            图例
+          </button>
+        </div>
+      </div>
+
       ${showLegend &&
       html`
         <div class="legend-bar">
           ${CATEGORY_LEGEND.map(
             (c) => html`
               <span class="legend-item" key=${c.label}>
-                <span class="legend-swatch" style="background:${c.color};"></span>
+                <span
+                  class="legend-swatch"
+                  style="background:${c.bg}; border-color:${c.border}; border-left-color:${c.accent};"
+                ></span>
                 <span>${c.label}</span>
               </span>
             `,
           )}
           <span class="legend-item">
-            <span class="pending-bang" style="margin-right:0;">!</span>
+            <span class="pending-bang" style="margin-left:0;">!</span>
             <span>待上报</span>
           </span>
           <span class="legend-item">
-            <span>✅ 已上报</span>
+            <span class="gantt-bar-check"><${IconCheck} /></span>
+            <span>已上报</span>
           </span>
         </div>
       `}
-      ${entries.map(
-        ([date, dayItems]) => html`
-          <${DayGanttCard}
-            key=${date}
-            date=${date}
-            items=${dayItems}
-            twoLine=${twoLine}
-            onToggleTwoLine=${onToggleTwoLine}
-            selectedId=${selectedId}
-            onSelectId=${onSelectId}
-            excludeSet=${excludeSet}
-            onContextMenuProject=${onContextMenuProject}
-            singleDayMode=${singleDayMode}
-          />
-        `,
-      )}
+
+      ${body}
     </div>
   `;
 }

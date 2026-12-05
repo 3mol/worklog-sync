@@ -1,0 +1,605 @@
+import { html } from 'htm/preact';
+import { useEffect, useState } from 'preact/hooks';
+import { IconClose, IconPlus, IconRotate } from '../utils/icons.js';
+
+const SECTIONS = [
+  { id: 'filters', label: '上报过滤' },
+  { id: 'scanners', label: '数据采集' },
+  { id: 'llm', label: 'LLM 模型' },
+  { id: 'feishu', label: '飞书集成' },
+  { id: 'cron', label: '定时任务' },
+];
+
+function splitListText(text) {
+  return String(text || '')
+    .split(/[\n,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function buildDraft(configData) {
+  const s = configData?.settings || {};
+  return {
+    excludeProjects: [...(configData?.excludeProjects || [])],
+    hideExcludedProjects: Boolean(configData?.hideExcludedProjects),
+    webUiUrl: s.webUiUrl ?? 'http://localhost:3456',
+    claudeHistoryPath: s.claudeHistoryPath ?? '~/.claude/history.jsonl',
+    claudeProjectsDir: s.claudeProjectsDir ?? '~/.claude/projects',
+    orcaConfigDir: s.orcaConfigDir ?? '~/.config/orca',
+    piSessionsDir: s.piSessionsDir ?? '~/.pi/agent/sessions',
+    gitScanDirsText: (s.gitScanDirs || []).join('\n'),
+    gitAuthorsText: (s.gitAuthors || []).join(', '),
+    blockGapMinutes: String(s.blockGapMinutes ?? 30),
+    openaiBaseUrl: s.openaiBaseUrl ?? 'https://api.openai.com/v1',
+    openaiModel: s.openaiModel ?? 'gpt-4o-mini',
+    feishuAppId: s.feishuAppId ?? '',
+    feishuBitableAppToken: s.feishuBitableAppToken ?? '',
+    feishuBitableTableId: s.feishuBitableTableId ?? '',
+    cronSchedule: s.cronSchedule ?? '*/30 * * * *',
+    cronScanAnalyze: Boolean(s.cronScanAnalyze),
+    cronScanNotify: Boolean(s.cronScanNotify),
+    dailyReportCron: s.dailyReportCron ?? '30 18 * * *',
+    openaiApiKey: '',
+    feishuWebhookUrl: '',
+    feishuWebhookSecret: '',
+    feishuAppSecret: '',
+  };
+}
+
+function ToggleRow({ title, desc, checked, onChange }) {
+  return html`
+    <label class="toggle-row">
+      <div>
+        <div class="toggle-row-title">${title}</div>
+        ${desc && html`<div class="toggle-row-desc">${desc}</div>`}
+      </div>
+      <span class="switch">
+        <input
+          type="checkbox"
+          checked=${checked}
+          onChange=${(e) => onChange(e.target.checked)}
+        />
+        <span class="switch-slider"></span>
+      </span>
+    </label>
+  `;
+}
+
+function SecretField({
+  label,
+  hint,
+  value,
+  secretInfo,
+  markedClear,
+  placeholder,
+  onInput,
+  onToggleClear,
+}) {
+  const isConfigured = Boolean(secretInfo?.configured);
+  let badgeText = '未配置';
+  if (markedClear) {
+    badgeText = '保存后清空';
+  } else if (isConfigured) {
+    badgeText = `已配置 ${secretInfo.masked}`;
+  }
+
+  return html`
+    <div class="form-field">
+      <div class="form-label">
+        <span>${label}</span>
+        <span class="secret-badge">${badgeText}</span>
+      </div>
+      <div class="secret-row">
+        <input
+          type="password"
+          autocomplete="off"
+          value=${value}
+          placeholder=${isConfigured ? '输入新值覆盖，留空保持原配置' : placeholder || '未配置'}
+          onInput=${(e) => onInput(e.target.value)}
+        />
+        ${(isConfigured || markedClear) &&
+        html`
+          <button type="button" class="btn sm" onClick=${onToggleClear}>
+            ${markedClear ? '撤销清空' : '清空'}
+          </button>
+        `}
+      </div>
+      ${hint && html`<span class="form-hint">${hint}</span>`}
+    </div>
+  `;
+}
+
+export function SettingsView({ configData, saving, onSave }) {
+  const [section, setSection] = useState('filters');
+  const [draft, setDraft] = useState(() => buildDraft(configData));
+  const [clearedSecrets, setClearedSecrets] = useState([]);
+  const [newProjectInput, setNewProjectInput] = useState('');
+
+  useEffect(() => {
+    setDraft(buildDraft(configData));
+    setClearedSecrets([]);
+  }, [configData]);
+
+  if (!configData) {
+    return html`<div class="empty-state"><p>正在加载配置...</p></div>`;
+  }
+
+  const base = buildDraft(configData);
+  const secrets = configData.secrets || {};
+  const knownProjects = configData.knownProjects || [];
+
+  const updateField = (key, val) => {
+    setDraft((prev) => ({ ...prev, [key]: val }));
+  };
+
+  const updateSecret = (key, val) => {
+    setDraft((prev) => ({ ...prev, [key]: val }));
+    if (val.trim()) {
+      setClearedSecrets((prev) => prev.filter((k) => k !== key));
+    }
+  };
+
+  const toggleClearSecret = (key) => {
+    setClearedSecrets((prev) => {
+      if (prev.includes(key)) {
+        return prev.filter((k) => k !== key);
+      }
+      setDraft((d) => ({ ...d, [key]: '' }));
+      return [...prev, key];
+    });
+  };
+
+  const toggleExcludeProject = (name) => {
+    const clean = name.trim();
+    if (!clean) return;
+    setDraft((prev) => {
+      const exists = prev.excludeProjects.includes(clean);
+      return {
+        ...prev,
+        excludeProjects: exists
+          ? prev.excludeProjects.filter((p) => p !== clean)
+          : [...prev.excludeProjects, clean],
+      };
+    });
+  };
+
+  const addExcludeProject = () => {
+    const clean = newProjectInput.trim();
+    if (!clean) return;
+    if (!draft.excludeProjects.includes(clean)) {
+      updateField('excludeProjects', [...draft.excludeProjects, clean]);
+    }
+    setNewProjectInput('');
+  };
+
+  const dirty =
+    JSON.stringify(draft) !== JSON.stringify(base) || clearedSecrets.length > 0;
+
+  const handleReset = () => {
+    setDraft(buildDraft(configData));
+    setClearedSecrets([]);
+  };
+
+  const handleSave = async () => {
+    if (!dirty || saving) return;
+    const settingsPayload = {
+      webUiUrl: draft.webUiUrl.trim(),
+      claudeHistoryPath: draft.claudeHistoryPath.trim(),
+      claudeProjectsDir: draft.claudeProjectsDir.trim(),
+      orcaConfigDir: draft.orcaConfigDir.trim(),
+      piSessionsDir: draft.piSessionsDir.trim(),
+      gitScanDirs: splitListText(draft.gitScanDirsText),
+      gitAuthors: splitListText(draft.gitAuthorsText),
+      blockGapMinutes: Number(draft.blockGapMinutes),
+      openaiBaseUrl: draft.openaiBaseUrl.trim(),
+      openaiModel: draft.openaiModel.trim(),
+      feishuAppId: draft.feishuAppId.trim(),
+      feishuBitableAppToken: draft.feishuBitableAppToken.trim(),
+      feishuBitableTableId: draft.feishuBitableTableId.trim(),
+      cronSchedule: draft.cronSchedule.trim(),
+      cronScanAnalyze: draft.cronScanAnalyze,
+      cronScanNotify: draft.cronScanNotify,
+      dailyReportCron: draft.dailyReportCron.trim(),
+    };
+
+    if (draft.openaiApiKey.trim()) {
+      settingsPayload.openaiApiKey = draft.openaiApiKey.trim();
+    }
+    if (draft.feishuWebhookUrl.trim()) {
+      settingsPayload.feishuWebhookUrl = draft.feishuWebhookUrl.trim();
+    }
+    if (draft.feishuWebhookSecret.trim()) {
+      settingsPayload.feishuWebhookSecret = draft.feishuWebhookSecret.trim();
+    }
+    if (draft.feishuAppSecret.trim()) {
+      settingsPayload.feishuAppSecret = draft.feishuAppSecret.trim();
+    }
+
+    await onSave({
+      excludeProjects: draft.excludeProjects,
+      hideExcludedProjects: draft.hideExcludedProjects,
+      settings: settingsPayload,
+      clearedSecrets,
+    });
+  };
+
+  return html`
+    <div class="settings-layout">
+      <nav class="settings-nav" aria-label="设置分类">
+        ${SECTIONS.map(
+          (sec) => html`
+            <button
+              key=${sec.id}
+              class="settings-nav-btn ${section === sec.id ? 'active' : ''}"
+              onClick=${() => setSection(sec.id)}
+            >
+              ${sec.label}
+            </button>
+          `,
+        )}
+      </nav>
+
+      <div class="settings-main">
+        <div class="settings-scroll">
+          ${section === 'filters' &&
+          html`
+            <div class="settings-section">
+              <div>
+                <h2 class="settings-section-title">上报过滤</h2>
+                <p class="settings-section-desc">
+                  被排除的项目不会自动勾选，并在上报飞书多维表格时跳过。
+                </p>
+              </div>
+
+              <${ToggleRow}
+                title="在甘特图中隐藏已排除项目"
+                desc="开启后，排除列表中的项目不再占用甘特图泳道"
+                checked=${draft.hideExcludedProjects}
+                onChange=${(v) => updateField('hideExcludedProjects', v)}
+              />
+
+              <div class="form-field">
+                <label class="form-label">添加排除项目</label>
+                <div style="display:flex; gap:8px;">
+                  <input
+                    type="text"
+                    placeholder="输入项目名称，如 dotfiles"
+                    value=${newProjectInput}
+                    onInput=${(e) => setNewProjectInput(e.target.value)}
+                    onKeyDown=${(e) => {
+                      if (e.key === 'Enter') addExcludeProject();
+                    }}
+                    style="flex:1;"
+                  />
+                  <button type="button" class="btn" onClick=${addExcludeProject}>
+                    <${IconPlus} />
+                    添加
+                  </button>
+                </div>
+              </div>
+
+              <div class="form-field">
+                <label class="form-label">
+                  <span>当前已排除 (${draft.excludeProjects.length})</span>
+                </label>
+                <div class="chip-list">
+                  ${draft.excludeProjects.length === 0
+                    ? html`<span class="form-hint">暂无排除项目</span>`
+                    : draft.excludeProjects.map(
+                        (p) => html`
+                          <span class="exclude-chip" key=${p}>
+                            <span>${p}</span>
+                            <button
+                              type="button"
+                              title="移出"
+                              onClick=${() => toggleExcludeProject(p)}
+                            >
+                              <${IconClose} />
+                            </button>
+                          </span>
+                        `,
+                      )}
+                </div>
+              </div>
+
+              ${knownProjects.length > 0 &&
+              html`
+                <div class="form-field">
+                  <label class="form-label">
+                    <span>已扫描到的项目（点击切换排除状态）</span>
+                  </label>
+                  <div class="chip-list">
+                    ${knownProjects.map((p) => {
+                      const excluded = draft.excludeProjects.includes(p);
+                      return html`
+                        <button
+                          key=${p}
+                          type="button"
+                          class="project-pick-chip ${excluded ? 'excluded' : ''}"
+                          onClick=${() => toggleExcludeProject(p)}
+                        >
+                          <span>${p}</span>
+                        </button>
+                      `;
+                    })}
+                  </div>
+                </div>
+              `}
+            </div>
+          `}
+
+          ${section === 'scanners' &&
+          html`
+            <div class="settings-section">
+              <div>
+                <h2 class="settings-section-title">数据采集</h2>
+                <p class="settings-section-desc">
+                  配置本地 AI 会话与 Git 仓库扫描路径，支持 ~/ 主目录展开，保存后下次扫描立即生效。
+                </p>
+              </div>
+
+              <div class="form-grid">
+                <div class="form-field">
+                  <label class="form-label">Claude History 文件</label>
+                  <input
+                    type="text"
+                    value=${draft.claudeHistoryPath}
+                    onInput=${(e) => updateField('claudeHistoryPath', e.target.value)}
+                  />
+                </div>
+                <div class="form-field">
+                  <label class="form-label">Claude Projects 目录</label>
+                  <input
+                    type="text"
+                    value=${draft.claudeProjectsDir}
+                    onInput=${(e) => updateField('claudeProjectsDir', e.target.value)}
+                  />
+                </div>
+                <div class="form-field">
+                  <label class="form-label">Orca 配置目录</label>
+                  <input
+                    type="text"
+                    value=${draft.orcaConfigDir}
+                    onInput=${(e) => updateField('orcaConfigDir', e.target.value)}
+                  />
+                </div>
+                <div class="form-field">
+                  <label class="form-label">Pi 会话目录</label>
+                  <input
+                    type="text"
+                    value=${draft.piSessionsDir}
+                    onInput=${(e) => updateField('piSessionsDir', e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div class="form-field">
+                <label class="form-label">Git 扫描根目录</label>
+                <textarea
+                  rows="3"
+                  placeholder="每行一个目录，如 ~/IdeaProjects"
+                  value=${draft.gitScanDirsText}
+                  onInput=${(e) => updateField('gitScanDirsText', e.target.value)}
+                />
+                <span class="form-hint">每行或用英文逗号分隔多个目录，留空则不扫描 Git</span>
+              </div>
+
+              <div class="form-grid">
+                <div class="form-field">
+                  <label class="form-label">Git 作者过滤</label>
+                  <input
+                    type="text"
+                    placeholder="多个用逗号分隔，留空匹配全部"
+                    value=${draft.gitAuthorsText}
+                    onInput=${(e) => updateField('gitAuthorsText', e.target.value)}
+                  />
+                </div>
+                <div class="form-field">
+                  <label class="form-label">会话聚合间隔（分钟）</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="480"
+                    value=${draft.blockGapMinutes}
+                    onInput=${(e) => updateField('blockGapMinutes', e.target.value)}
+                  />
+                </div>
+              </div>
+            </div>
+          `}
+
+          ${section === 'llm' &&
+          html`
+            <div class="settings-section">
+              <div>
+                <h2 class="settings-section-title">LLM 模型</h2>
+                <p class="settings-section-desc">
+                  用于工作时间块提炼与每日日报生成，未配置 API Key 时回退到本地规则整理。
+                </p>
+              </div>
+
+              <div class="form-field">
+                <label class="form-label">API Base URL</label>
+                <input
+                  type="text"
+                  value=${draft.openaiBaseUrl}
+                  onInput=${(e) => updateField('openaiBaseUrl', e.target.value)}
+                />
+              </div>
+
+              <div class="form-field">
+                <label class="form-label">模型名称</label>
+                <input
+                  type="text"
+                  value=${draft.openaiModel}
+                  onInput=${(e) => updateField('openaiModel', e.target.value)}
+                />
+              </div>
+
+              <${SecretField}
+                label="API Key"
+                value=${draft.openaiApiKey}
+                secretInfo=${secrets.openaiApiKey}
+                markedClear=${clearedSecrets.includes('openaiApiKey')}
+                placeholder="sk-..."
+                onInput=${(v) => updateSecret('openaiApiKey', v)}
+                onToggleClear=${() => toggleClearSecret('openaiApiKey')}
+              />
+            </div>
+          `}
+
+          ${section === 'feishu' &&
+          html`
+            <div class="settings-section">
+              <div>
+                <h2 class="settings-section-title">飞书集成</h2>
+                <p class="settings-section-desc">
+                  配置群机器人 Webhook 与飞书多维表格写入凭据，保存后立即生效。
+                </p>
+              </div>
+
+              <div class="form-field">
+                <label class="form-label">Web UI 访问地址</label>
+                <input
+                  type="text"
+                  value=${draft.webUiUrl}
+                  onInput=${(e) => updateField('webUiUrl', e.target.value)}
+                />
+                <span class="form-hint">用于飞书消息卡片内的跳转按钮链接</span>
+              </div>
+
+              <${SecretField}
+                label="群机器人 Webhook URL"
+                value=${draft.feishuWebhookUrl}
+                secretInfo=${secrets.feishuWebhookUrl}
+                markedClear=${clearedSecrets.includes('feishuWebhookUrl')}
+                placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..."
+                onInput=${(v) => updateSecret('feishuWebhookUrl', v)}
+                onToggleClear=${() => toggleClearSecret('feishuWebhookUrl')}
+              />
+
+              <${SecretField}
+                label="群机器人签名密钥"
+                value=${draft.feishuWebhookSecret}
+                secretInfo=${secrets.feishuWebhookSecret}
+                markedClear=${clearedSecrets.includes('feishuWebhookSecret')}
+                placeholder="可选，未开启签名校验可留空"
+                onInput=${(v) => updateSecret('feishuWebhookSecret', v)}
+                onToggleClear=${() => toggleClearSecret('feishuWebhookSecret')}
+              />
+
+              <div class="form-grid">
+                <div class="form-field">
+                  <label class="form-label">多维表格 App ID</label>
+                  <input
+                    type="text"
+                    value=${draft.feishuAppId}
+                    onInput=${(e) => updateField('feishuAppId', e.target.value)}
+                  />
+                </div>
+                <${SecretField}
+                  label="多维表格 App Secret"
+                  value=${draft.feishuAppSecret}
+                  secretInfo=${secrets.feishuAppSecret}
+                  markedClear=${clearedSecrets.includes('feishuAppSecret')}
+                  onInput=${(v) => updateSecret('feishuAppSecret', v)}
+                  onToggleClear=${() => toggleClearSecret('feishuAppSecret')}
+                />
+                <div class="form-field">
+                  <label class="form-label">Bitable App Token</label>
+                  <input
+                    type="text"
+                    value=${draft.feishuBitableAppToken}
+                    onInput=${(e) => updateField('feishuBitableAppToken', e.target.value)}
+                  />
+                </div>
+                <div class="form-field">
+                  <label class="form-label">Bitable Table ID</label>
+                  <input
+                    type="text"
+                    value=${draft.feishuBitableTableId}
+                    onInput=${(e) => updateField('feishuBitableTableId', e.target.value)}
+                  />
+                </div>
+              </div>
+            </div>
+          `}
+
+          ${section === 'cron' &&
+          html`
+            <div class="settings-section">
+              <div>
+                <h2 class="settings-section-title">定时任务</h2>
+                <p class="settings-section-desc">
+                  保存后将自动重载后台 Cron 调度器并立即生效，无需重启服务。
+                </p>
+              </div>
+
+              <div class="form-grid">
+                <div class="form-field">
+                  <label class="form-label">定时增量扫描 Cron</label>
+                  <input
+                    type="text"
+                    placeholder="*/30 * * * * 或 off"
+                    value=${draft.cronSchedule}
+                    onInput=${(e) => updateField('cronSchedule', e.target.value)}
+                  />
+                  <span class="form-hint">填 off 或留空表示关闭</span>
+                </div>
+                <div class="form-field">
+                  <label class="form-label">每日日报 Cron</label>
+                  <input
+                    type="text"
+                    placeholder="30 18 * * * 或 off"
+                    value=${draft.dailyReportCron}
+                    onInput=${(e) => updateField('dailyReportCron', e.target.value)}
+                  />
+                  <span class="form-hint">默认每天 18:30 自动生成并推送</span>
+                </div>
+              </div>
+
+              <${ToggleRow}
+                title="定时扫描时同步执行 LLM 整理"
+                desc="关闭时仅做本地采集，不消耗 Token"
+                checked=${draft.cronScanAnalyze}
+                onChange=${(v) => updateField('cronScanAnalyze', v)}
+              />
+
+              <${ToggleRow}
+                title="定时扫描完成后推送飞书提醒"
+                desc="需同时开启同步 LLM 整理并配置群机器人"
+                checked=${draft.cronScanNotify}
+                onChange=${(v) => updateField('cronScanNotify', v)}
+              />
+            </div>
+          `}
+        </div>
+
+        <div class="settings-footer">
+          <span class="view-meta">
+            ${dirty ? '有未保存的更改' : '配置已同步，保存后立即生效'}
+          </span>
+          <div style="display:flex; gap:8px;">
+            <button
+              type="button"
+              class="btn"
+              disabled=${!dirty || saving}
+              onClick=${handleReset}
+            >
+              <${IconRotate} />
+              重置
+            </button>
+            <button
+              type="button"
+              class="btn primary"
+              disabled=${!dirty || saving}
+              onClick=${handleSave}
+            >
+              ${saving ? '保存中...' : '保存并生效'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
