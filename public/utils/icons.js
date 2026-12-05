@@ -150,3 +150,16 @@ export const IconRotate = () => html`
     <path d="M3 7.5a5 5 0 1 1 1.5 3.6M3 4.5v3h3" />
   <//>
 `;
+
+export const IconSun = () => html`
+  <${Svg}>
+    <circle cx="8" cy="8" r="2.75" />
+    <path d="M8 1.75v1.5M8 12.75v1.5M1.75 8h1.5M12.75 8h1.5M3.6 3.6l1.05 1.05M11.35 11.35l1.05 1.05M12.4 3.6l-1.05 1.05M4.65 11.35L3.6 12.4" />
+  <//>
+`;
+
+export const IconMoon = () => html`
+  <${Svg}>
+    <path d="M13 9.75A5.25 5.25 0 0 1 6.25 3a5.25 5.25 0 1 0 6.75 6.75z" />
+  <//>
+`;

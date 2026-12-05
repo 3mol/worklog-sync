@@ -149,7 +149,7 @@ function DayGanttCard({
                   >
                     <span
                       class="gantt-lane-dot"
-                      style="background:${isExcluded ? '#52525b' : getProjectDotColor(proj)};"
+                      style="background:${isExcluded ? 'var(--text-dim)' : getProjectDotColor(proj)};"
                     ></span>
                     <span style="overflow:hidden; text-overflow:ellipsis;">${proj}</span>
                     ${isExcluded && html`<span class="lane-tag-muted">不上报</span>`}

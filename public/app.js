@@ -13,11 +13,13 @@ import {
   IconCheck,
   IconGantt,
   IconLogo,
+  IconMoon,
   IconReport,
   IconScan,
   IconSend,
   IconSettings,
   IconStream,
+  IconSun,
   IconUpload,
 } from './utils/icons.js';
 
@@ -28,6 +30,9 @@ function getLocalDateOffsetStr(offsetDays = 0) {
 }
 
 function App() {
+  const [theme, setTheme] = useState(() =>
+    document.documentElement.dataset.theme === 'light' ? 'light' : 'dark',
+  );
   const [activeTab, setActiveTab] = useState('gantt');
   const [ganttTwoLine, setGanttTwoLine] = useState(false);
   const [showLegend, setShowLegend] = useState(false);
@@ -65,6 +70,17 @@ function App() {
     setToast({ msg, isError });
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setToast(null), 3500);
+  }
+
+  function toggleTheme() {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem('worklog-theme', next);
+    } catch {
+      // Ignore storage errors
+    }
   }
 
   async function loadConfig() {
@@ -525,6 +541,15 @@ function App() {
               </button>
             </div>
           `}
+
+          <button
+            class="btn icon-btn"
+            title=${theme === 'dark' ? '切换到白天模式' : '切换到黑暗模式'}
+            aria-label=${theme === 'dark' ? '切换到白天模式' : '切换到黑暗模式'}
+            onClick=${toggleTheme}
+          >
+            ${theme === 'dark' ? html`<${IconSun} />` : html`<${IconMoon} />`}
+          </button>
 
           <button
             class="btn"
