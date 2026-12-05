@@ -1399,6 +1399,78 @@ button.btn.sm {
   color: var(--red-text);
 }
 
+.action-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 13px 15px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.action-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.action-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.action-card-desc {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.result-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 7px;
+  background: var(--green-soft);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.result-banner.warn {
+  background: var(--amber-soft);
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+.result-banner-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-weight: 600;
+  color: var(--green-text);
+}
+
+.result-banner.warn .result-banner-title {
+  color: var(--amber-text);
+}
+
+.result-banner a {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.result-banner a:hover {
+  text-decoration: underline;
+}
+
 .settings-footer {
   flex-shrink: 0;
   display: flex;

@@ -83,15 +83,29 @@ function App() {
     }
   }
 
+  function applyConfigResponse(data) {
+    if (!data) return;
+    setConfigData(data);
+    const savedEx = data.excludeProjects || [];
+    setExcludeProjects(savedEx);
+    setHideExcludedProjects(Boolean(data.hideExcludedProjects));
+    if (data.health) setHealth(data.health);
+
+    const exSet = new Set(savedEx);
+    setTimelineItems((prev) =>
+      prev.map((it) =>
+        exSet.has(it.project) && it.status === 'draft'
+          ? { ...it, selected: false }
+          : it,
+      ),
+    );
+  }
+
   async function loadConfig() {
     try {
       const res = await fetch('/api/config');
       if (!res.ok) return;
-      const data = await res.json();
-      setConfigData(data);
-      setExcludeProjects(data.excludeProjects || []);
-      setHideExcludedProjects(Boolean(data.hideExcludedProjects));
-      if (data.health) setHealth(data.health);
+      applyConfigResponse(await res.json());
     } catch {
       // Ignore
     }
@@ -110,20 +124,7 @@ function App() {
         showToast(data.error || '保存配置失败', true);
         return false;
       }
-      setConfigData(data);
-      const savedEx = data.excludeProjects || [];
-      setExcludeProjects(savedEx);
-      setHideExcludedProjects(Boolean(data.hideExcludedProjects));
-      if (data.health) setHealth(data.health);
-
-      const exSet = new Set(savedEx);
-      setTimelineItems((prev) =>
-        prev.map((it) =>
-          exSet.has(it.project) && it.status === 'draft'
-            ? { ...it, selected: false }
-            : it,
-        ),
-      );
+      applyConfigResponse(data);
       showToast(successMsg);
       return true;
     } catch {
@@ -626,6 +627,8 @@ function App() {
           configData=${configData}
           saving=${savingConfig}
           onSave=${saveConfig}
+          onConfigUpdated=${applyConfigResponse}
+          onToast=${showToast}
         />`}
       </main>
 

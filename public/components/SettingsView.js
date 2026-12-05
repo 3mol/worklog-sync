@@ -1,6 +1,7 @@
 import { html } from 'htm/preact';
 import { useEffect, useState } from 'preact/hooks';
-import { IconClose, IconPlus, IconRotate } from '../utils/icons.js';
+import { BitableCreateModal } from './BitableCreateModal.js';
+import { IconClose, IconExternalLink, IconPlus, IconRotate } from '../utils/icons.js';
 
 const SECTIONS = [
   { id: 'filters', label: '上报过滤' },
@@ -109,11 +110,20 @@ function SecretField({
   `;
 }
 
-export function SettingsView({ configData, saving, onSave }) {
+export function SettingsView({
+  configData,
+  saving,
+  onSave,
+  onConfigUpdated,
+  onToast,
+}) {
   const [section, setSection] = useState('filters');
   const [draft, setDraft] = useState(() => buildDraft(configData));
   const [clearedSecrets, setClearedSecrets] = useState([]);
   const [newProjectInput, setNewProjectInput] = useState('');
+  const [showBitableModal, setShowBitableModal] = useState(false);
+  const [bitableBusy, setBitableBusy] = useState(false);
+  const [createdBitable, setCreatedBitable] = useState(null);
 
   useEffect(() => {
     setDraft(buildDraft(configData));
@@ -127,6 +137,81 @@ export function SettingsView({ configData, saving, onSave }) {
   const base = buildDraft(configData);
   const secrets = configData.secrets || {};
   const knownProjects = configData.knownProjects || [];
+  const hasAppCredentials = Boolean(
+    draft.feishuAppId.trim() &&
+      (draft.feishuAppSecret.trim() ||
+        (secrets.feishuAppSecret?.configured &&
+          !clearedSecrets.includes('feishuAppSecret'))),
+  );
+
+  const openCreateBitableModal = () => {
+    if (!hasAppCredentials) {
+      onToast?.('请先填写 App ID 和 App Secret', true);
+      return;
+    }
+    setShowBitableModal(true);
+  };
+
+  const handleCreateBitable = async (modalParams) => {
+    setBitableBusy(true);
+    try {
+      const res = await fetch('/api/feishu/bitable/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          appId: draft.feishuAppId.trim() || undefined,
+          appSecret: draft.feishuAppSecret.trim() || undefined,
+          ...modalParams,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        onToast?.(data.error || '自动创建多维表格失败', true);
+        return;
+      }
+      if (data.config) {
+        onConfigUpdated?.(data.config);
+      }
+      setCreatedBitable(data);
+      setShowBitableModal(false);
+      onToast?.('已自动创建多维表格并回填配置');
+    } catch {
+      onToast?.('自动创建多维表格失败', true);
+    } finally {
+      setBitableBusy(false);
+    }
+  };
+
+  const handleInitBitableFields = async () => {
+    setBitableBusy(true);
+    try {
+      const res = await fetch('/api/feishu/bitable/init-fields', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          appId: draft.feishuAppId.trim() || undefined,
+          appSecret: draft.feishuAppSecret.trim() || undefined,
+          appToken: draft.feishuBitableAppToken.trim() || undefined,
+          tableId: draft.feishuBitableTableId.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        onToast?.(data.error || '补齐字段失败', true);
+        return;
+      }
+      const created = data.createdFields || [];
+      onToast?.(
+        created.length > 0
+          ? `已新增字段：${created.join('、')}`
+          : '7 个工作日志字段均已存在，无需补齐',
+      );
+    } catch {
+      onToast?.('补齐字段失败', true);
+    } finally {
+      setBitableBusy(false);
+    }
+  };
 
   const updateField = (key, val) => {
     setDraft((prev) => ({ ...prev, [key]: val }));
@@ -522,6 +607,81 @@ export function SettingsView({ configData, saving, onSave }) {
                   />
                 </div>
               </div>
+
+              <div class="action-card">
+                <div class="action-card-head">
+                  <div>
+                    <div class="action-card-title">多维表格自动化</div>
+                    <div class="action-card-desc">
+                      自动创建表格并初始化 7 个工作日志字段，或为已有表格补齐缺失列
+                    </div>
+                  </div>
+                  <div style="display:flex; gap:8px;">
+                    <button
+                      type="button"
+                      class="btn sm"
+                      disabled=${bitableBusy}
+                      onClick=${handleInitBitableFields}
+                    >
+                      补齐当前表字段
+                    </button>
+                    <button
+                      type="button"
+                      class="btn primary sm"
+                      disabled=${bitableBusy}
+                      onClick=${openCreateBitableModal}
+                    >
+                      自动创建多维表格
+                    </button>
+                  </div>
+                </div>
+
+                ${createdBitable &&
+                html`
+                  <div
+                    class="result-banner ${createdBitable.permission?.warnings?.length ? 'warn' : ''}"
+                  >
+                    <div class="result-banner-title">
+                      <span>
+                        已创建「${createdBitable.appName} / ${createdBitable.tableName}」
+                      </span>
+                      ${createdBitable.url &&
+                      html`
+                        <a
+                          href=${createdBitable.url}
+                          target="_blank"
+                          rel="noopener"
+                        >
+                          打开多维表格
+                          <${IconExternalLink} />
+                        </a>
+                      `}
+                    </div>
+                    <div style="font-family:var(--font-mono); font-size:12px; color:var(--text-secondary);">
+                      App Token: ${createdBitable.appToken} · Table ID: ${createdBitable.tableId}
+                    </div>
+                    <div style="font-size:12px; color:var(--text-secondary);">
+                      ${createdBitable.permission?.memberGranted
+                        ? `已向 ${createdBitable.permission.memberId} 授予可管理/可编辑权限`
+                        : ''}
+                      ${createdBitable.permission?.memberGranted &&
+                      createdBitable.permission?.tenantEditGranted
+                        ? ' · '
+                        : ''}
+                      ${createdBitable.permission?.tenantEditGranted
+                        ? '已开启组织内链接可编辑'
+                        : ''}
+                    </div>
+                    ${(createdBitable.permission?.warnings || []).map(
+                      (w, idx) => html`
+                        <div key=${idx} style="font-size:12px; color:var(--amber-text);">
+                          ${w}
+                        </div>
+                      `,
+                    )}
+                  </div>
+                `}
+              </div>
             </div>
           `}
 
@@ -600,6 +760,14 @@ export function SettingsView({ configData, saving, onSave }) {
           </div>
         </div>
       </div>
+
+      <${BitableCreateModal}
+        open=${showBitableModal}
+        busy=${bitableBusy}
+        hasAppCredentials=${hasAppCredentials}
+        onClose=${() => setShowBitableModal(false)}
+        onConfirm=${handleCreateBitable}
+      />
     </div>
   `;
 }

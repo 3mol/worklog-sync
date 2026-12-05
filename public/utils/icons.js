@@ -163,3 +163,9 @@ export const IconMoon = () => html`
     <path d="M13 9.75A5.25 5.25 0 0 1 6.25 3a5.25 5.25 0 1 0 6.75 6.75z" />
   <//>
 `;
+
+export const IconExternalLink = () => html`
+  <${Svg}>
+    <path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M12 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3" />
+  <//>
+`;

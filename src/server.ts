@@ -24,7 +24,11 @@ import {
   runScanOnly,
   triggerAsyncAnalyze,
 } from './services/pipeline.js';
-import { reportToFeishuBitable } from './integrations/feishu-bitable.js';
+import {
+  createWorklogBitable,
+  ensureWorklogBitableFields,
+  reportToFeishuBitable,
+} from './integrations/feishu-bitable.js';
 import { sendFeishuBotReminder } from './integrations/feishu-bot.js';
 import { reloadCronScheduler, startCronScheduler } from './cron/scheduler.js';
 
@@ -292,6 +296,96 @@ app.post('/api/notify', async (c) => {
       webhookUrl: cfg.feishuWebhookUrl,
       webhookSecret: cfg.feishuWebhookSecret,
       webUiUrl: cfg.webUiUrl,
+    });
+    return c.json(res);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: msg }, 500);
+  }
+});
+
+app.post('/api/feishu/bitable/create', async (c) => {
+  try {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      appId?: string;
+      appSecret?: string;
+      appName?: string;
+      tableName?: string;
+      folderToken?: string;
+      memberId?: string;
+      memberType?: 'email' | 'openid' | 'userid';
+      enableTenantEdit?: boolean;
+    };
+
+    const cfg = getRuntimeConfig(db);
+    const appId = (typeof body.appId === 'string' ? body.appId.trim() : '') || cfg.feishuAppId;
+    const appSecret =
+      (typeof body.appSecret === 'string' ? body.appSecret.trim() : '') || cfg.feishuAppSecret;
+
+    if (!appId || !appSecret) {
+      return c.json({ error: '请先填写飞书多维表格 App ID 和 App Secret' }, 400);
+    }
+
+    const result = await createWorklogBitable({
+      appId,
+      appSecret,
+      appName: typeof body.appName === 'string' ? body.appName : undefined,
+      tableName: typeof body.tableName === 'string' ? body.tableName : undefined,
+      folderToken: typeof body.folderToken === 'string' ? body.folderToken : undefined,
+      memberId: typeof body.memberId === 'string' ? body.memberId : undefined,
+      memberType: body.memberType,
+      enableTenantEdit: Boolean(body.enableTenantEdit),
+    });
+
+    const settingsToPersist: Record<string, string> = {
+      feishuBitableAppToken: result.appToken,
+      feishuBitableTableId: result.tableId,
+    };
+    if (typeof body.appId === 'string' && body.appId.trim()) {
+      settingsToPersist.feishuAppId = body.appId.trim();
+    }
+    if (typeof body.appSecret === 'string' && body.appSecret.trim()) {
+      settingsToPersist.feishuAppSecret = body.appSecret.trim();
+    }
+
+    const updated = updateConfigFromPayload(db, { settings: settingsToPersist });
+    return c.json({ ...result, config: updated.response });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: msg }, 500);
+  }
+});
+
+app.post('/api/feishu/bitable/init-fields', async (c) => {
+  try {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      appId?: string;
+      appSecret?: string;
+      appToken?: string;
+      tableId?: string;
+    };
+
+    const cfg = getRuntimeConfig(db);
+    const appId = (typeof body.appId === 'string' ? body.appId.trim() : '') || cfg.feishuAppId;
+    const appSecret =
+      (typeof body.appSecret === 'string' ? body.appSecret.trim() : '') || cfg.feishuAppSecret;
+    const appToken =
+      (typeof body.appToken === 'string' ? body.appToken.trim() : '') || cfg.feishuBitableAppToken;
+    const tableId =
+      (typeof body.tableId === 'string' ? body.tableId.trim() : '') || cfg.feishuBitableTableId;
+
+    if (!appId || !appSecret || !appToken || !tableId) {
+      return c.json(
+        { error: '请先完整填写 App ID、App Secret、App Token 和 Table ID' },
+        400,
+      );
+    }
+
+    const res = await ensureWorklogBitableFields({
+      appId,
+      appSecret,
+      appToken,
+      tableId,
     });
     return c.json(res);
   } catch (err) {
