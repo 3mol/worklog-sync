@@ -18,15 +18,56 @@ import {
   sendFeishuDailyReport,
 } from '../integrations/feishu-bot.js';
 
+export class RangeValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RangeValidationError';
+  }
+}
+
+function parseSingleLocalDate(dateStr: string): { y: number; m: number; d: number } {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    throw new RangeValidationError(`日期格式无效: "${dateStr}"，需要 YYYY-MM-DD`);
+  }
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  if (
+    dt.getFullYear() !== y ||
+    dt.getMonth() !== m - 1 ||
+    dt.getDate() !== d
+  ) {
+    throw new RangeValidationError(`无效日期: "${dateStr}"`);
+  }
+  return { y, m, d };
+}
+
+export function parseLocalDateBounds(
+  startDate: string,
+  endDate: string,
+): { startTs: number; endTs: number } {
+  const s = parseSingleLocalDate(startDate);
+  const e = parseSingleLocalDate(endDate);
+  const startTs = new Date(s.y, s.m - 1, s.d, 0, 0, 0, 0).getTime();
+  const endTs = new Date(e.y, e.m - 1, e.d, 23, 59, 59, 999).getTime();
+  if (startTs > endTs) {
+    throw new RangeValidationError(`开始日期 (${startDate}) 不能晚于结束日期 (${endDate})`);
+  }
+  return { startTs, endTs };
+}
+
 export interface PipelineOptions {
   lookbackHours?: number;
   lookbackDays?: number;
+  startDate?: string;
+  endDate?: string;
+  force?: boolean;
   notifyBot?: boolean;
 }
 
 export interface ScanOnlyResult {
   rawCount: number;
   newRawInserted: number;
+  deletedRawCount: number;
   totalBlockCount: number;
   skippedBlockCount: number;
   pendingBlocks: ActivityBlock[];
@@ -85,12 +126,12 @@ export function getStartOfLocalDay(offsetDays = 0): number {
   return new Date(now.getFullYear(), now.getMonth(), now.getDate() - offsetDays, 0, 0, 0, 0).getTime();
 }
 
-function formatLocalDate(ts: number): string {
+export function formatLocalDate(ts: number): string {
   const d = new Date(ts);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-function getTodayLocalDate(): string {
+export function getTodayLocalDate(): string {
   return formatLocalDate(Date.now());
 }
 
@@ -98,6 +139,20 @@ export async function runScanOnly(
   db: WorklogDatabase,
   options: PipelineOptions = {},
 ): Promise<ScanOnlyResult> {
+  let explicitBounds: {
+    rangeStart: string;
+    rangeEnd: string;
+    startTs: number;
+    endTs: number;
+  } | null = null;
+
+  if (options.startDate || options.endDate) {
+    const rangeStart = options.startDate || options.endDate!;
+    const rangeEnd = options.endDate || options.startDate!;
+    const { startTs, endTs } = parseLocalDateBounds(rangeStart, rangeEnd);
+    explicitBounds = { rangeStart, rangeEnd, startTs, endTs };
+  }
+
   jobStatus.scanRunning = true;
   try {
     const cfg = getRuntimeConfig(db);
@@ -121,7 +176,9 @@ export async function runScanOnly(
       const existingCursor = db.getCursor(cursorKey);
       let sinceTs = existingCursor;
 
-      if (typeof options.lookbackDays === 'number' && options.lookbackDays > 0) {
+      if (explicitBounds) {
+        sinceTs = Math.max(0, explicitBounds.startTs - 1);
+      } else if (typeof options.lookbackDays === 'number' && options.lookbackDays > 0) {
         sinceTs = getStartOfLocalDay(options.lookbackDays);
       } else if (typeof options.lookbackHours === 'number' && options.lookbackHours > 0) {
         sinceTs = Date.now() - options.lookbackHours * 3600 * 1000;
@@ -130,14 +187,26 @@ export async function runScanOnly(
       }
 
       const scanResult = await scanner.scan(sinceTs);
-      totalRawCount += scanResult.activities.length;
-      allActivities.push(...scanResult.activities);
+      const activities = explicitBounds
+        ? scanResult.activities.filter(
+            (act) =>
+              act.timestamp >= explicitBounds.startTs &&
+              act.timestamp <= explicitBounds.endTs,
+          )
+        : scanResult.activities;
 
-      if (
-        scanResult.latestTimestamp !== null &&
-        scanResult.latestTimestamp > existingCursor
-      ) {
-        pendingCursors.push({ key: cursorKey, ts: scanResult.latestTimestamp });
+      totalRawCount += activities.length;
+      allActivities.push(...activities);
+
+      let effectiveLatestTs: number | null = null;
+      for (const act of activities) {
+        if (effectiveLatestTs === null || act.timestamp > effectiveLatestTs) {
+          effectiveLatestTs = act.timestamp;
+        }
+      }
+
+      if (effectiveLatestTs !== null && effectiveLatestTs > existingCursor) {
+        pendingCursors.push({ key: cursorKey, ts: effectiveLatestTs });
       }
     }
 
@@ -158,6 +227,26 @@ export async function runScanOnly(
       }
       seen.set(key, act);
       dedupedActivities.push(act);
+    }
+
+    let deletedRawCount = 0;
+    if (options.force) {
+      if (explicitBounds) {
+        deletedRawCount = db.deleteRawActivitiesByDateRange(
+          explicitBounds.rangeStart,
+          explicitBounds.rangeEnd,
+        );
+      } else if (typeof options.lookbackDays === 'number' && options.lookbackDays > 0) {
+        deletedRawCount = db.deleteRawActivitiesByDateRange(
+          formatLocalDate(getStartOfLocalDay(options.lookbackDays)),
+          getTodayLocalDate(),
+        );
+      } else if (typeof options.lookbackHours === 'number' && options.lookbackHours > 0) {
+        deletedRawCount = db.deleteRawActivitiesByDateRange(
+          formatLocalDate(Date.now() - options.lookbackHours * 3600 * 1000),
+          getTodayLocalDate(),
+        );
+      }
     }
 
     const newRawInserted = db.insertRawActivities(dedupedActivities);
@@ -187,6 +276,7 @@ export async function runScanOnly(
     return {
       rawCount: totalRawCount,
       newRawInserted,
+      deletedRawCount,
       totalBlockCount: allBlocks.length,
       skippedBlockCount,
       pendingBlocks,
@@ -329,12 +419,23 @@ export function triggerAsyncAnalyze(
 
 export function getPendingBlocksFromDb(
   db: WorklogDatabase,
-  options: { date?: string; lookbackHours?: number; lookbackDays?: number } = {},
+  options: {
+    date?: string;
+    lookbackHours?: number;
+    lookbackDays?: number;
+    startDate?: string;
+    endDate?: string;
+  } = {},
 ): ActivityBlock[] {
   const cfg = getRuntimeConfig(db);
 
   let records: RawActivityRecord[];
-  if (options.date) {
+  if (options.startDate || options.endDate) {
+    const start = options.startDate || options.endDate!;
+    const end = options.endDate || options.startDate!;
+    parseLocalDateBounds(start, end);
+    records = db.listRawActivitiesByDateRange(start, end);
+  } else if (options.date) {
     records = db.listRawActivities(options.date);
   } else if (typeof options.lookbackDays === 'number' && options.lookbackDays > 0) {
     records = db.listRawActivitiesSince(getStartOfLocalDay(options.lookbackDays));

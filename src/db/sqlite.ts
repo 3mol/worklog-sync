@@ -425,6 +425,14 @@ export class WorklogDatabase {
     return Number(res.changes);
   }
 
+  deleteDraftItemsByDateRange(startDate: string, endDate: string): number {
+    const stmt = this.db.prepare(
+      "DELETE FROM timeline_items WHERE date >= ? AND date <= ? AND status = 'draft'",
+    );
+    const res = stmt.run(startDate, endDate);
+    return Number(res.changes);
+  }
+
   hasTimelineCoverage(
     date: string,
     project: string,
@@ -525,6 +533,24 @@ export class WorklogDatabase {
     );
     const rows = stmt.all(sinceTs) as Parameters<WorklogDatabase['mapRawActivityRows']>[0];
     return this.mapRawActivityRows(rows);
+  }
+
+  listRawActivitiesByDateRange(startDate: string, endDate: string): RawActivityRecord[] {
+    const stmt = this.db.prepare(
+      'SELECT id, source, session_id, project, touched_projects, timestamp, date, time, user_prompt FROM raw_activities WHERE date >= ? AND date <= ? ORDER BY timestamp ASC',
+    );
+    const rows = stmt.all(startDate, endDate) as Parameters<
+      WorklogDatabase['mapRawActivityRows']
+    >[0];
+    return this.mapRawActivityRows(rows);
+  }
+
+  deleteRawActivitiesByDateRange(startDate: string, endDate: string): number {
+    const stmt = this.db.prepare(
+      'DELETE FROM raw_activities WHERE date >= ? AND date <= ?',
+    );
+    const res = stmt.run(startDate, endDate);
+    return Number(res.changes);
   }
 
   countRawActivitiesByDate(date: string): number {

@@ -5,12 +5,12 @@ import { RawStreamView } from './components/RawStreamView.js';
 import { HistoryReportsView } from './components/HistoryReportsView.js';
 import { SettingsView } from './components/SettingsView.js';
 import { ItemInspectorModal } from './components/ItemInspectorModal.js';
+import { RangeActionModal } from './components/RangeActionModal.js';
 import { getWeekday } from './utils/format.js';
 import {
   IconAnalyze,
   IconBan,
   IconCheck,
-  IconChevronDown,
   IconGantt,
   IconLogo,
   IconReport,
@@ -20,6 +20,12 @@ import {
   IconStream,
   IconUpload,
 } from './utils/icons.js';
+
+function getLocalDateOffsetStr(offsetDays = 0) {
+  const now = new Date();
+  const dt = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offsetDays);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
 
 function App() {
   const [activeTab, setActiveTab] = useState('gantt');
@@ -38,13 +44,14 @@ function App() {
   const [hideExcludedProjects, setHideExcludedProjects] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
   const [ctxMenu, setCtxMenu] = useState(null);
+  const [rangeModal, setRangeModal] = useState(null);
 
   const [timelineItems, setTimelineItems] = useState([]);
   const [rawItems, setRawItems] = useState([]);
   const [reportItems, setReportItems] = useState([]);
 
-  const [openMenu, setOpenMenu] = useState(null);
   const [scanBusy, setScanBusy] = useState(false);
+  const [analyzeBusy, setAnalyzeBusy] = useState(false);
   const [reportBusy, setReportBusy] = useState(false);
   const [progress, setProgress] = useState(null);
   const [toast, setToast] = useState(null);
@@ -203,22 +210,21 @@ function App() {
     loadDates(true);
     pollJobStatus();
 
-    const closeAll = () => {
-      setOpenMenu(null);
+    const closeMenus = () => {
       setCtxMenu(null);
     };
     const onKeyDown = (e) => {
       if (e.key === 'Escape') {
         setSelectedGanttId(null);
-        setOpenMenu(null);
+        setRangeModal(null);
         setCtxMenu(null);
       }
     };
 
-    document.addEventListener('click', closeAll);
+    document.addEventListener('click', closeMenus);
     document.addEventListener('keydown', onKeyDown);
     return () => {
-      document.removeEventListener('click', closeAll);
+      document.removeEventListener('click', closeMenus);
       document.removeEventListener('keydown', onKeyDown);
       if (pollTimerRef.current) clearInterval(pollTimerRef.current);
     };
@@ -250,72 +256,82 @@ function App() {
     }
   }, [dates, selectedDate, activeTab]);
 
-  async function scanLogs(mode) {
+  async function scanLogs({ startDate, endDate, force = false }) {
+    setRangeModal(null);
     setScanBusy(true);
     setProgress({
-      text: '正在扫描 Claude Code / Orca / Pi / Git 记录',
+      text: `正在${force ? '重新' : '增量'}扫描 ${startDate} 至 ${endDate}`,
       sub: '完成后立即更新列表',
     });
-    let payload = {};
-    if (mode === '7d') {
-      payload = { lookbackDays: 7 };
-    } else if (mode === '30d') {
-      payload = { lookbackDays: 30 };
-    } else if (mode === 'today') {
-      const now = new Date();
-      const startOfDay = new Date(
-        now.getFullYear(),
-        now.getMonth(),
-        now.getDate(),
-      ).getTime();
-      const hours = Math.max(1, Math.ceil((Date.now() - startOfDay) / 3600000));
-      payload = { lookbackHours: hours };
-    }
 
     try {
       const res = await fetch('/api/scan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ startDate, endDate, force }),
       });
       const data = await res.json();
       if (!res.ok) {
         showToast(data.error || '扫描失败', true);
         return;
       }
+      const deletedHint =
+        force && data.deletedRawCount > 0 ? `已清理 ${data.deletedRawCount} 条旧记录，` : '';
       const rangeHint =
         Array.isArray(data.datesFound) && data.datesFound.length > 0
           ? `（${data.datesFound[0]} 至 ${data.datesFound[data.datesFound.length - 1]}）`
           : '';
       showToast(
-        `扫描完成：提取 ${data.rawCount} 条，新增 ${data.newRawInserted} 条，待分析 ${data.pendingCount} 块${rangeHint}`,
+        `${force ? '重新' : '增量'}扫描完成：${deletedHint}提取 ${data.rawCount} 条，入库 ${data.newRawInserted} 条，待分析 ${data.pendingCount} 块${rangeHint}`,
       );
-      const nextDate = await loadDates(true);
+      const nextDate = await loadDates(false);
+      const resolvedDate =
+        !selectedDate && Array.isArray(data.datesFound) && data.datesFound.includes(endDate)
+          ? endDate
+          : nextDate;
+      if (resolvedDate && resolvedDate !== selectedDate) {
+        setSelectedDate(resolvedDate);
+      }
       await loadConfig();
-      await refreshData(activeTab, nextDate);
+      await refreshData(activeTab, resolvedDate);
     } finally {
       setProgress(null);
       setScanBusy(false);
     }
   }
 
-  async function triggerAnalyze(range, force = false, explicitDate) {
-    const targetDate = explicitDate !== undefined ? explicitDate : selectedDate;
-    const res = await fetch('/api/analyze', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ range, date: targetDate, force }),
+  async function triggerAnalyze({ startDate, endDate, force = false }) {
+    setRangeModal(null);
+    setAnalyzeBusy(true);
+    try {
+      const res = await fetch('/api/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ startDate, endDate, force }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || '启动分析失败', true);
+        return;
+      }
+      showToast(data.message || '已启动分析');
+      if (data.started) {
+        wasAnalyzeRunningRef.current = true;
+        ensurePolling();
+      } else {
+        await refreshData(activeTab, selectedDate);
+      }
+    } finally {
+      setAnalyzeBusy(false);
+    }
+  }
+
+  function scanRecent7d() {
+    scanLogs({
+      startDate: getLocalDateOffsetStr(-6),
+      endDate: getLocalDateOffsetStr(0),
+      force: false,
     });
-    const data = await res.json();
-    if (!res.ok) {
-      showToast(data.error || '启动分析失败', true);
-      return;
-    }
-    showToast(data.message || '已启动分析');
-    if (data.started) {
-      wasAnalyzeRunningRef.current = true;
-      ensurePolling();
-    }
   }
 
   async function patchItem(id, patch) {
@@ -437,7 +453,6 @@ function App() {
     (i) => i.selected && i.status === 'draft' && !excludeSet.has(i.project),
   ).length;
   const inspectedItem = timelineItems.find((i) => i.id === selectedGanttId) || null;
-  const targetDayLabel = selectedDate ? selectedDate.slice(5) : '今天';
 
   return html`
     <div class="app-shell">
@@ -511,108 +526,22 @@ function App() {
             </div>
           `}
 
-          <div class="dropdown">
-            <button
-              class="btn"
-              disabled=${scanBusy}
-              onClick=${(e) => {
-                e.stopPropagation();
-                setOpenMenu(openMenu === 'scan' ? null : 'scan');
-              }}
-            >
-              <${IconScan} />
-              扫描
-              <${IconChevronDown} />
-            </button>
-            ${openMenu === 'scan' &&
-            html`
-              <div class="dropdown-menu">
-                <button
-                  class="dropdown-item"
-                  onClick=${() => {
-                    setOpenMenu(null);
-                    scanLogs('today');
-                  }}
-                >
-                  扫描今天
-                </button>
-                <button
-                  class="dropdown-item"
-                  onClick=${() => {
-                    setOpenMenu(null);
-                    scanLogs('7d');
-                  }}
-                >
-                  扫描近 7 天
-                </button>
-                <button
-                  class="dropdown-item"
-                  onClick=${() => {
-                    setOpenMenu(null);
-                    scanLogs('30d');
-                  }}
-                >
-                  扫描近 30 天
-                </button>
-              </div>
-            `}
-          </div>
+          <button
+            class="btn"
+            disabled=${scanBusy}
+            onClick=${() => setRangeModal({ kind: 'scan' })}
+          >
+            <${IconScan} />
+            扫描
+          </button>
 
-          <div class="dropdown">
-            <button
-              class="btn primary"
-              onClick=${(e) => {
-                e.stopPropagation();
-                setOpenMenu(openMenu === 'analyze' ? null : 'analyze');
-              }}
-            >
-              <${IconAnalyze} />
-              分析
-              <${IconChevronDown} />
-            </button>
-            ${openMenu === 'analyze' &&
-            html`
-              <div class="dropdown-menu">
-                <button
-                  class="dropdown-item"
-                  onClick=${() => {
-                    setOpenMenu(null);
-                    triggerAnalyze('today', false);
-                  }}
-                >
-                  增量分析 ${targetDayLabel}
-                </button>
-                <button
-                  class="dropdown-item"
-                  onClick=${() => {
-                    setOpenMenu(null);
-                    triggerAnalyze('today', true);
-                  }}
-                >
-                  重跑 ${targetDayLabel} 草稿
-                </button>
-                <div class="dropdown-divider"></div>
-                <button
-                  class="dropdown-item"
-                  onClick=${() => {
-                    setOpenMenu(null);
-                    triggerAnalyze('7d', false);
-                  }}
-                >
-                  增量分析近 7 天
-                </button>
-                <button
-                  class="dropdown-item"
-                  onClick=${() => {
-                    setOpenMenu(null);
-                    triggerAnalyze('30d', false);
-                  }}
-                >
-                  增量分析近 30 天
-                </button>
-              </div>
-            `}
-          </div>
+          <button
+            class="btn primary"
+            onClick=${() => setRangeModal({ kind: 'analyze' })}
+          >
+            <${IconAnalyze} />
+            分析
+          </button>
         </div>
       </header>
 
@@ -643,8 +572,9 @@ function App() {
           onSelectId=${setSelectedGanttId}
           excludeProjects=${excludeProjects}
           onContextMenuProject=${(project, x, y) => setCtxMenu({ project, x, y })}
-          onAnalyzeDate=${(d) => triggerAnalyze('today', false, d)}
-          onScan7d=${() => scanLogs('7d')}
+          onAnalyzeDate=${(d) =>
+            triggerAnalyze({ startDate: d, endDate: d, force: false })}
+          onScan7d=${scanRecent7d}
         />`}
 
         ${activeTab === 'raw' &&
@@ -653,7 +583,7 @@ function App() {
           selectedDate=${selectedDate}
           keyword=${keyword}
           onKeywordChange=${setKeyword}
-          onScan7d=${() => scanLogs('7d')}
+          onScan7d=${scanRecent7d}
         />`}
 
         ${activeTab === 'reports' &&
@@ -719,6 +649,21 @@ function App() {
           `}
         </footer>
       `}
+
+      <${RangeActionModal}
+        open=${Boolean(rangeModal)}
+        kind=${rangeModal?.kind || 'scan'}
+        busy=${rangeModal?.kind === 'scan' ? scanBusy : analyzeBusy}
+        selectedDate=${selectedDate}
+        onClose=${() => setRangeModal(null)}
+        onConfirm=${(opts) => {
+          if (rangeModal?.kind === 'scan') {
+            scanLogs(opts);
+          } else {
+            triggerAnalyze(opts);
+          }
+        }}
+      />
 
       <${ItemInspectorModal}
         item=${inspectedItem}

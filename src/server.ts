@@ -13,8 +13,13 @@ import {
 } from './config-store.js';
 import { WorklogDatabase } from './db/sqlite.js';
 import {
+  formatLocalDate,
   getJobStatus,
   getPendingBlocksFromDb,
+  getStartOfLocalDay,
+  getTodayLocalDate,
+  parseLocalDateBounds,
+  RangeValidationError,
   runDailyReport,
   runScanOnly,
   triggerAsyncAnalyze,
@@ -93,10 +98,16 @@ app.get('/api/status', (c) => {
 app.post('/api/scan', async (c) => {
   try {
     const body = (await c.req.json().catch(() => ({}))) as {
+      startDate?: string;
+      endDate?: string;
+      force?: boolean;
       lookbackHours?: number;
       lookbackDays?: number;
     };
     const scanRes = await runScanOnly(db, {
+      startDate: body.startDate,
+      endDate: body.endDate,
+      force: Boolean(body.force),
       lookbackHours: body.lookbackHours,
       lookbackDays: body.lookbackDays,
     });
@@ -104,6 +115,7 @@ app.post('/api/scan', async (c) => {
     return c.json({
       rawCount: scanRes.rawCount,
       newRawInserted: scanRes.newRawInserted,
+      deletedRawCount: scanRes.deletedRawCount,
       totalBlockCount: scanRes.totalBlockCount,
       skippedBlockCount: scanRes.skippedBlockCount,
       pendingCount: scanRes.pendingBlocks.length,
@@ -112,6 +124,9 @@ app.post('/api/scan', async (c) => {
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    if (err instanceof RangeValidationError) {
+      return c.json({ error: msg }, 400);
+    }
     return c.json({ error: msg }, 500);
   }
 });
@@ -119,35 +134,70 @@ app.post('/api/scan', async (c) => {
 app.post('/api/analyze', async (c) => {
   try {
     const body = (await c.req.json().catch(() => ({}))) as {
+      startDate?: string;
+      endDate?: string;
       range?: 'today' | '7d' | '30d' | 'all';
       date?: string;
       force?: boolean;
       notifyBot?: boolean;
     };
 
-    const now = new Date();
-    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    const targetDate = body.date || todayStr;
-
-    if (body.force && (!body.range || body.range === 'today')) {
-      db.deleteDraftItemsByDate(targetDate);
+    if (getJobStatus().analyzeRunning) {
+      return c.json({
+        started: false,
+        blocksCount: 0,
+        deletedDraftCount: 0,
+        message: '已有分析任务正在运行',
+      });
     }
 
     let pendingBlocks;
-    if (body.range === '7d') {
-      pendingBlocks = getPendingBlocksFromDb(db, { lookbackDays: 7 });
-    } else if (body.range === '30d') {
-      pendingBlocks = getPendingBlocksFromDb(db, { lookbackDays: 30 });
-    } else if (body.range === 'all') {
-      pendingBlocks = getPendingBlocksFromDb(db, {});
+    let deletedDraftCount = 0;
+
+    if (body.startDate || body.endDate) {
+      const start = body.startDate || body.endDate!;
+      const end = body.endDate || body.startDate!;
+      parseLocalDateBounds(start, end);
+      if (body.force) {
+        deletedDraftCount = db.deleteDraftItemsByDateRange(start, end);
+      }
+      pendingBlocks = getPendingBlocksFromDb(db, { startDate: start, endDate: end });
     } else {
-      pendingBlocks = getPendingBlocksFromDb(db, { date: targetDate });
+      const todayStr = getTodayLocalDate();
+      const targetDate = body.date || todayStr;
+
+      if (body.force) {
+        if (body.range === '7d') {
+          deletedDraftCount = db.deleteDraftItemsByDateRange(
+            formatLocalDate(getStartOfLocalDay(7)),
+            todayStr,
+          );
+        } else if (body.range === '30d') {
+          deletedDraftCount = db.deleteDraftItemsByDateRange(
+            formatLocalDate(getStartOfLocalDay(30)),
+            todayStr,
+          );
+        } else if (!body.range || body.range === 'today') {
+          deletedDraftCount = db.deleteDraftItemsByDate(targetDate);
+        }
+      }
+
+      if (body.range === '7d') {
+        pendingBlocks = getPendingBlocksFromDb(db, { lookbackDays: 7 });
+      } else if (body.range === '30d') {
+        pendingBlocks = getPendingBlocksFromDb(db, { lookbackDays: 30 });
+      } else if (body.range === 'all') {
+        pendingBlocks = getPendingBlocksFromDb(db, {});
+      } else {
+        pendingBlocks = getPendingBlocksFromDb(db, { date: targetDate });
+      }
     }
 
     if (pendingBlocks.length === 0) {
       return c.json({
         started: false,
         blocksCount: 0,
+        deletedDraftCount,
         message: '没有待分析的时间块（已全部整理或暂无原始记录）',
       });
     }
@@ -156,12 +206,16 @@ app.post('/api/analyze', async (c) => {
     });
     return c.json({
       ...job,
+      deletedDraftCount,
       message: job.started
         ? `已启动${body.force ? '重新' : ''}分析（${job.blocksCount} 个时间块）`
         : '已有分析任务正在运行',
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    if (err instanceof RangeValidationError) {
+      return c.json({ error: msg }, 400);
+    }
     return c.json({ error: msg }, 500);
   }
 });
