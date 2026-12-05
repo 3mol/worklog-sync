@@ -52,8 +52,8 @@ function DayGanttCard({
   const pxPerHour = 170;
   const trackWidthPx = Math.max(1200, (maxHour - minHour) * pxPerHour);
   const gridWidthPx = 184 + trackWidthPx;
-  const rowStep = twoLine ? 58 : 34;
-  const minTrackHeight = twoLine ? 62 : 38;
+  const rowStep = twoLine ? 68 : 46;
+  const minTrackHeight = twoLine ? 72 : 50;
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -165,13 +165,12 @@ function DayGanttCard({
                       const extra = (it.touchedProjects || []).filter(
                         (p) => p && p !== it.project,
                       );
-                      const tip = `${it.startTime}-${it.endTime} | ${it.title}${
+                      const typeMeta = getCategoryStyle(it.category);
+                      const catStyle = isExcluded ? CATEGORY_LEGEND[7] : typeMeta;
+                      const tip = `${it.startTime}-${it.endTime} | [${typeMeta.tag}] ${it.title}${
                         isExcluded ? ' | 不上报' : ''
                       }${extra.length ? ' | 涉及: ' + extra.join(', ') : ''}`;
                       const topPx = 5 + rowIdx * rowStep;
-                      const catStyle = isExcluded
-                        ? CATEGORY_LEGEND[7]
-                        : getCategoryStyle(it.category);
                       return html`
                         <div
                           key=${it.id}
@@ -180,9 +179,19 @@ function DayGanttCard({
                           title=${tip}
                           onClick=${() => onSelectId(selectedId === it.id ? null : it.id)}
                         >
-                          ${it.status === 'reported' &&
-                          html`<span class="gantt-bar-check"><${IconCheck} /></span>`}
-                          <span class="gantt-bar-text">${it.title}</span>
+                          <div class="gantt-bar-head">
+                            ${it.status === 'reported' &&
+                            html`<span class="gantt-bar-check"><${IconCheck} /></span>`}
+                            <span class="gantt-bar-text">${it.title}</span>
+                          </div>
+                          <div class="gantt-bar-foot">
+                            <span
+                              class="gantt-bar-tag"
+                              style="color:${isExcluded ? catStyle.tagColor : typeMeta.tagColor};"
+                            >
+                              ${typeMeta.tag}
+                            </span>
+                          </div>
                         </div>
                       `;
                     })}
@@ -327,10 +336,12 @@ export function GanttView({
                   class="legend-swatch"
                   style="background:${c.bg}; border-color:${c.border}; border-left-color:${c.accent};"
                 ></span>
+                <span class="legend-code" style="color:${c.tagColor};">${c.tag}</span>
                 <span>${c.label}</span>
               </span>
             `,
           )}
+          <span class="legend-sep"></span>
           <span class="legend-item">
             <span class="pending-bang" style="margin-left:0;">!</span>
             <span>待上报</span>

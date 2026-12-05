@@ -11,20 +11,20 @@ export function timeToMinutes(hhmm) {
 }
 
 export const CATEGORY_LEGEND = [
-  { label: '功能开发', accent: '#3b82f6', bg: 'rgba(59, 130, 246, 0.16)', border: 'rgba(59, 130, 246, 0.34)' },
-  { label: 'Bug修复', accent: '#f43f5e', bg: 'rgba(244, 63, 94, 0.16)', border: 'rgba(244, 63, 94, 0.34)' },
-  { label: '方案调研', accent: '#06b6d4', bg: 'rgba(6, 182, 212, 0.16)', border: 'rgba(6, 182, 212, 0.34)' },
-  { label: '重构优化', accent: '#8b5cf6', bg: 'rgba(139, 92, 246, 0.16)', border: 'rgba(139, 92, 246, 0.34)' },
-  { label: '运维配置', accent: '#eab308', bg: 'rgba(234, 179, 8, 0.15)', border: 'rgba(234, 179, 8, 0.34)' },
-  { label: '生产数据修改', accent: '#f97316', bg: 'rgba(249, 115, 22, 0.17)', border: 'rgba(249, 115, 22, 0.36)' },
-  { label: '其他', accent: '#64748b', bg: 'rgba(100, 116, 139, 0.18)', border: 'rgba(100, 116, 139, 0.36)' },
-  { label: '不上报', accent: '#52525b', bg: 'rgba(82, 82, 91, 0.14)', border: 'rgba(113, 113, 122, 0.28)' },
+  { label: '功能开发', tag: 'feature', tagColor: 'var(--cat-feature-fg)', accent: '#3b82f6', bg: 'rgba(59, 130, 246, 0.16)', border: 'rgba(59, 130, 246, 0.34)' },
+  { label: 'Bug修复', tag: 'bug', tagColor: 'var(--cat-bug-fg)', accent: '#f43f5e', bg: 'rgba(244, 63, 94, 0.16)', border: 'rgba(244, 63, 94, 0.34)' },
+  { label: '方案调研', tag: 'research', tagColor: 'var(--cat-research-fg)', accent: '#06b6d4', bg: 'rgba(6, 182, 212, 0.16)', border: 'rgba(6, 182, 212, 0.34)' },
+  { label: '重构优化', tag: 'refactor', tagColor: 'var(--cat-refactor-fg)', accent: '#8b5cf6', bg: 'rgba(139, 92, 246, 0.16)', border: 'rgba(139, 92, 246, 0.34)' },
+  { label: '运维配置', tag: 'ops', tagColor: 'var(--cat-ops-fg)', accent: '#eab308', bg: 'rgba(234, 179, 8, 0.15)', border: 'rgba(234, 179, 8, 0.34)' },
+  { label: '生产数据修改', tag: 'prod-data', tagColor: 'var(--cat-prod-fg)', accent: '#f97316', bg: 'rgba(249, 115, 22, 0.17)', border: 'rgba(249, 115, 22, 0.36)' },
+  { label: '其他', tag: 'other', tagColor: 'var(--cat-other-fg)', accent: '#64748b', bg: 'rgba(100, 116, 139, 0.18)', border: 'rgba(100, 116, 139, 0.36)' },
+  { label: '不上报', tag: 'skip', tagColor: 'var(--cat-excluded-fg)', accent: '#52525b', bg: 'rgba(82, 82, 91, 0.14)', border: 'rgba(113, 113, 122, 0.28)' },
 ];
 
 export function getCategoryStyle(cat) {
   const c = String(cat || '');
   if (c.includes('功能') || c.includes('开发')) return CATEGORY_LEGEND[0];
-  if (c.includes('Bug') || c.includes('修复')) return CATEGORY_LEGEND[1];
+  if (c.toLowerCase().includes('bug') || c.includes('修复')) return CATEGORY_LEGEND[1];
   if (c.includes('调研') || c.includes('方案')) return CATEGORY_LEGEND[2];
   if (c.includes('重构') || c.includes('优化')) return CATEGORY_LEGEND[3];
   if (c.includes('运维') || c.includes('配置')) return CATEGORY_LEGEND[4];
