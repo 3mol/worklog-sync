@@ -104,10 +104,10 @@ export function BitableCreateModal({
           </div>
 
           <div class="form-field">
-            <label class="form-label">授权给我可编辑（飞书邮箱或 Open ID）</label>
+            <label class="form-label">授权给我可编辑（Open ID / 飞书邮箱 / 手机号 / 群 ID）</label>
             <input
               type="text"
-              placeholder="name@company.com 或 ou_xxx"
+              placeholder="ou_xxx / name@company.com / 138... / oc_xxx"
               value=${memberId}
               onInput=${(e) => handleMemberInput(e.target.value)}
             />

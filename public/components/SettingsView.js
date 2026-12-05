@@ -1,6 +1,7 @@
 import { html } from 'htm/preact';
 import { useEffect, useState } from 'preact/hooks';
 import { BitableCreateModal } from './BitableCreateModal.js';
+import { BitableGrantModal } from './BitableGrantModal.js';
 import { IconClose, IconExternalLink, IconPlus, IconRotate } from '../utils/icons.js';
 
 const SECTIONS = [
@@ -122,8 +123,9 @@ export function SettingsView({
   const [clearedSecrets, setClearedSecrets] = useState([]);
   const [newProjectInput, setNewProjectInput] = useState('');
   const [showBitableModal, setShowBitableModal] = useState(false);
+  const [showGrantModal, setShowGrantModal] = useState(false);
   const [bitableBusy, setBitableBusy] = useState(false);
-  const [createdBitable, setCreatedBitable] = useState(null);
+  const [bitableResult, setBitableResult] = useState(null);
 
   useEffect(() => {
     setDraft(buildDraft(configData));
@@ -152,6 +154,14 @@ export function SettingsView({
     setShowBitableModal(true);
   };
 
+  const openGrantBitableModal = () => {
+    if (!hasAppCredentials || !draft.feishuBitableAppToken.trim()) {
+      onToast?.('请先填写 App ID、App Secret 和 Bitable App Token', true);
+      return;
+    }
+    setShowGrantModal(true);
+  };
+
   const handleCreateBitable = async (modalParams) => {
     setBitableBusy(true);
     try {
@@ -172,11 +182,73 @@ export function SettingsView({
       if (data.config) {
         onConfigUpdated?.(data.config);
       }
-      setCreatedBitable(data);
+      setBitableResult({
+        title: `已创建「${data.appName} / ${data.tableName}」`,
+        url: data.url,
+        appToken: data.appToken,
+        tableId: data.tableId,
+        permission: data.permission || {},
+      });
       setShowBitableModal(false);
-      onToast?.('已自动创建多维表格并回填配置');
+      onToast?.(
+        data.permission?.warnings?.length
+          ? '多维表格已创建并回填配置，权限授予有提醒请查看下方详情'
+          : '已自动创建多维表格并回填配置',
+        Boolean(data.permission?.warnings?.length),
+      );
     } catch {
       onToast?.('自动创建多维表格失败', true);
+    } finally {
+      setBitableBusy(false);
+    }
+  };
+
+  const handleGrantPermission = async (modalParams) => {
+    setBitableBusy(true);
+    try {
+      const res = await fetch('/api/feishu/bitable/grant-permission', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          appId: draft.feishuAppId.trim() || undefined,
+          appSecret: draft.feishuAppSecret.trim() || undefined,
+          appToken: draft.feishuBitableAppToken.trim() || undefined,
+          ...modalParams,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        onToast?.(data.error || '补偿授权失败', true);
+        return;
+      }
+      setBitableResult({
+        title: '多维表格权限更新结果',
+        url: data.url,
+        appToken: data.appToken,
+        tableId: draft.feishuBitableTableId.trim() || undefined,
+        permission: {
+          memberGranted: data.memberGranted,
+          memberId: data.memberId,
+          memberType: data.memberType,
+          ownerTransferred: data.ownerTransferred,
+          tenantEditGranted: data.tenantEditGranted,
+          warnings: data.warnings || [],
+        },
+      });
+      setShowGrantModal(false);
+      const grantedAny =
+        data.memberGranted || data.tenantEditGranted || data.ownerTransferred;
+      const hasWarnings = Boolean(data.warnings?.length);
+      onToast?.(
+        grantedAny && !hasWarnings
+          ? '补偿授权成功'
+          : grantedAny
+            ? '部分授权完成，请查看下方提醒详情'
+            : '补偿授权未能生效，请查看下方原因与建议',
+        !grantedAny || hasWarnings,
+      );
+    } catch {
+      onToast?.('补偿授权请求失败', true);
     } finally {
       setBitableBusy(false);
     }
@@ -616,7 +688,15 @@ export function SettingsView({
                       自动创建表格并初始化 7 个工作日志字段，或为已有表格补齐缺失列
                     </div>
                   </div>
-                  <div style="display:flex; gap:8px;">
+                  <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                    <button
+                      type="button"
+                      class="btn sm"
+                      disabled=${bitableBusy}
+                      onClick=${openGrantBitableModal}
+                    >
+                      补偿授权
+                    </button>
                     <button
                       type="button"
                       class="btn sm"
@@ -636,19 +716,17 @@ export function SettingsView({
                   </div>
                 </div>
 
-                ${createdBitable &&
+                ${bitableResult &&
                 html`
                   <div
-                    class="result-banner ${createdBitable.permission?.warnings?.length ? 'warn' : ''}"
+                    class="result-banner ${bitableResult.permission?.warnings?.length ? 'warn' : ''}"
                   >
                     <div class="result-banner-title">
-                      <span>
-                        已创建「${createdBitable.appName} / ${createdBitable.tableName}」
-                      </span>
-                      ${createdBitable.url &&
+                      <span>${bitableResult.title}</span>
+                      ${bitableResult.url &&
                       html`
                         <a
-                          href=${createdBitable.url}
+                          href=${bitableResult.url}
                           target="_blank"
                           rel="noopener"
                         >
@@ -658,21 +736,30 @@ export function SettingsView({
                       `}
                     </div>
                     <div style="font-family:var(--font-mono); font-size:12px; color:var(--text-secondary);">
-                      App Token: ${createdBitable.appToken} · Table ID: ${createdBitable.tableId}
+                      App Token: ${bitableResult.appToken}
+                      ${bitableResult.tableId ? ` · Table ID: ${bitableResult.tableId}` : ''}
                     </div>
-                    <div style="font-size:12px; color:var(--text-secondary);">
-                      ${createdBitable.permission?.memberGranted
-                        ? `已向 ${createdBitable.permission.memberId} 授予可管理/可编辑权限`
-                        : ''}
-                      ${createdBitable.permission?.memberGranted &&
-                      createdBitable.permission?.tenantEditGranted
-                        ? ' · '
-                        : ''}
-                      ${createdBitable.permission?.tenantEditGranted
-                        ? '已开启组织内链接可编辑'
-                        : ''}
-                    </div>
-                    ${(createdBitable.permission?.warnings || []).map(
+                    ${(bitableResult.permission?.memberGranted ||
+                      bitableResult.permission?.ownerTransferred ||
+                      bitableResult.permission?.tenantEditGranted) &&
+                    html`
+                      <div style="font-size:12px; color:var(--text-secondary);">
+                        ${[
+                          bitableResult.permission?.memberGranted
+                            ? `已向 ${bitableResult.permission.memberId} 授予可管理/可编辑权限`
+                            : '',
+                          bitableResult.permission?.ownerTransferred
+                            ? '已转移文档所有者'
+                            : '',
+                          bitableResult.permission?.tenantEditGranted
+                            ? '已开启组织内链接可编辑'
+                            : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </div>
+                    `}
+                    ${(bitableResult.permission?.warnings || []).map(
                       (w, idx) => html`
                         <div key=${idx} style="font-size:12px; color:var(--amber-text);">
                           ${w}
@@ -767,6 +854,14 @@ export function SettingsView({
         hasAppCredentials=${hasAppCredentials}
         onClose=${() => setShowBitableModal(false)}
         onConfirm=${handleCreateBitable}
+      />
+
+      <${BitableGrantModal}
+        open=${showGrantModal}
+        busy=${bitableBusy}
+        appToken=${draft.feishuBitableAppToken.trim()}
+        onClose=${() => setShowGrantModal(false)}
+        onConfirm=${handleGrantPermission}
       />
     </div>
   `;

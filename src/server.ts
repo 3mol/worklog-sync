@@ -27,7 +27,9 @@ import {
 import {
   createWorklogBitable,
   ensureWorklogBitableFields,
+  grantWorklogBitablePermission,
   reportToFeishuBitable,
+  type BitableMemberType,
 } from './integrations/feishu-bitable.js';
 import { sendFeishuBotReminder } from './integrations/feishu-bot.js';
 import { reloadCronScheduler, startCronScheduler } from './cron/scheduler.js';
@@ -304,6 +306,22 @@ app.post('/api/notify', async (c) => {
   }
 });
 
+const ALLOWED_MEMBER_TYPES = new Set<string>([
+  'email',
+  'openid',
+  'unionid',
+  'userid',
+  'openchat',
+  'mobile',
+]);
+
+function normalizeMemberType(raw: unknown): BitableMemberType | undefined {
+  if (typeof raw === 'string' && ALLOWED_MEMBER_TYPES.has(raw)) {
+    return raw as BitableMemberType;
+  }
+  return undefined;
+}
+
 app.post('/api/feishu/bitable/create', async (c) => {
   try {
     const body = (await c.req.json().catch(() => ({}))) as {
@@ -313,8 +331,9 @@ app.post('/api/feishu/bitable/create', async (c) => {
       tableName?: string;
       folderToken?: string;
       memberId?: string;
-      memberType?: 'email' | 'openid' | 'userid';
+      memberType?: unknown;
       enableTenantEdit?: boolean;
+      transferOwner?: boolean;
     };
 
     const cfg = getRuntimeConfig(db);
@@ -333,8 +352,9 @@ app.post('/api/feishu/bitable/create', async (c) => {
       tableName: typeof body.tableName === 'string' ? body.tableName : undefined,
       folderToken: typeof body.folderToken === 'string' ? body.folderToken : undefined,
       memberId: typeof body.memberId === 'string' ? body.memberId : undefined,
-      memberType: body.memberType,
+      memberType: normalizeMemberType(body.memberType),
       enableTenantEdit: Boolean(body.enableTenantEdit),
+      transferOwner: Boolean(body.transferOwner),
     });
 
     const settingsToPersist: Record<string, string> = {
@@ -386,6 +406,64 @@ app.post('/api/feishu/bitable/init-fields', async (c) => {
       appSecret,
       appToken,
       tableId,
+    });
+    return c.json(res);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: msg }, 500);
+  }
+});
+
+app.post('/api/feishu/bitable/grant-permission', async (c) => {
+  try {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      appId?: string;
+      appSecret?: string;
+      appToken?: string;
+      memberId?: string;
+      memberType?: unknown;
+      perm?: 'view' | 'edit' | 'full_access';
+      enableTenantEdit?: boolean;
+      transferOwner?: boolean;
+    };
+
+    const cfg = getRuntimeConfig(db);
+    const appId = (typeof body.appId === 'string' ? body.appId.trim() : '') || cfg.feishuAppId;
+    const appSecret =
+      (typeof body.appSecret === 'string' ? body.appSecret.trim() : '') || cfg.feishuAppSecret;
+    const appToken =
+      (typeof body.appToken === 'string' ? body.appToken.trim() : '') || cfg.feishuBitableAppToken;
+
+    if (!appId || !appSecret || !appToken) {
+      return c.json(
+        { error: '请先填写 App ID、App Secret 和 Bitable App Token' },
+        400,
+      );
+    }
+
+    const memberId = typeof body.memberId === 'string' ? body.memberId.trim() : '';
+    const enableTenantEdit = Boolean(body.enableTenantEdit);
+    if (!memberId && !enableTenantEdit) {
+      return c.json(
+        { error: '请至少填写授权对象或勾选「开启组织内链接可编辑」' },
+        400,
+      );
+    }
+
+    const perm =
+      body.perm === 'view' || body.perm === 'edit' || body.perm === 'full_access'
+        ? body.perm
+        : 'full_access';
+
+    const res = await grantWorklogBitablePermission({
+      appId,
+      appSecret,
+      appToken,
+      memberId,
+      memberType: normalizeMemberType(body.memberType),
+      perm,
+      enableTenantEdit,
+      transferOwner: Boolean(body.transferOwner),
     });
     return c.json(res);
   } catch (err) {
