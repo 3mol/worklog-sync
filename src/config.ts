@@ -32,6 +32,8 @@ export interface RawAppSettings {
   cronScanAnalyze: boolean;
   cronScanNotify: boolean;
   dailyReportCron: string;
+  reviewReminderEnabled: boolean;
+  reviewReminderCron: string;
 }
 
 export type RuntimeAppConfig = RawAppSettings;
@@ -68,6 +70,8 @@ export const envDefaultSettings: RawAppSettings = {
   cronScanAnalyze: process.env.CRON_SCAN_ANALYZE === 'true',
   cronScanNotify: process.env.CRON_SCAN_NOTIFY === 'true',
   dailyReportCron: process.env.DAILY_REPORT_CRON ?? '30 18 * * *',
+  reviewReminderEnabled: process.env.REVIEW_REMINDER_ENABLED === 'true',
+  reviewReminderCron: process.env.REVIEW_REMINDER_CRON ?? '20 9 * * 1-5',
 };
 
 export const config = {

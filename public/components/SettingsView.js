@@ -41,6 +41,8 @@ function buildDraft(configData) {
     cronScanAnalyze: Boolean(s.cronScanAnalyze),
     cronScanNotify: Boolean(s.cronScanNotify),
     dailyReportCron: s.dailyReportCron ?? '30 18 * * *',
+    reviewReminderEnabled: Boolean(s.reviewReminderEnabled),
+    reviewReminderCron: s.reviewReminderCron ?? '20 9 * * 1-5',
     openaiApiKey: '',
     feishuWebhookUrl: '',
     feishuWebhookSecret: '',
@@ -357,6 +359,8 @@ export function SettingsView({
       cronScanAnalyze: draft.cronScanAnalyze,
       cronScanNotify: draft.cronScanNotify,
       dailyReportCron: draft.dailyReportCron.trim(),
+      reviewReminderEnabled: draft.reviewReminderEnabled,
+      reviewReminderCron: draft.reviewReminderCron.trim(),
     };
 
     if (draft.openaiApiKey.trim()) {
@@ -818,6 +822,73 @@ export function SettingsView({
                 checked=${draft.cronScanNotify}
                 onChange=${(v) => updateField('cronScanNotify', v)}
               />
+
+              <div class="settings-divider"></div>
+
+              <div>
+                <h3 class="settings-sub-title">每周轻量化复盘 · 寄生时间提醒</h3>
+                <p class="settings-section-desc">
+                  将每日 20 分钟复盘绑定在固定场景（如早上刚到工位或午休后）。周末自动静默放空，当日已完成或达 5 分钟保底时不再重复打扰。
+                </p>
+              </div>
+
+              <${ToggleRow}
+                title="开启工作日飞书复盘提醒"
+                desc="需配置飞书群机器人 Webhook；点击卡片直达每周复盘工作台"
+                checked=${draft.reviewReminderEnabled}
+                onChange=${(v) => updateField('reviewReminderEnabled', v)}
+              />
+
+              <div class="form-field">
+                <label class="form-label">复盘提醒 Cron（仅工作日生效）</label>
+                <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                  <input
+                    type="text"
+                    style="flex:1; min-width:180px;"
+                    placeholder="20 9 * * 1-5 或 off"
+                    value=${draft.reviewReminderCron}
+                    onInput=${(e) => updateField('reviewReminderCron', e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    class="btn btn-xs"
+                    onClick=${() => updateField('reviewReminderCron', '20 9 * * 1-5')}
+                  >
+                    工作日 09:20
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-xs"
+                    onClick=${() => updateField('reviewReminderCron', '45 13 * * 1-5')}
+                  >
+                    工作日 13:45
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-xs"
+                    onClick=${async () => {
+                      try {
+                        const res = await fetch('/api/reviews/remind', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ forceWeekend: true }),
+                        });
+                        const data = await res.json().catch(() => ({}));
+                        if (!res.ok) {
+                          onToast?.(data.error || '发送测试提醒失败', true);
+                        } else {
+                          onToast?.(data.message || '已发送测试提醒', !data.sent);
+                        }
+                      } catch {
+                        onToast?.('发送测试提醒失败', true);
+                      }
+                    }}
+                  >
+                    发送测试卡片
+                  </button>
+                </div>
+                <span class="form-hint">默认 20 9 * * 1-5（周一至周五 09:20）</span>
+              </div>
             </div>
           `}
         </div>

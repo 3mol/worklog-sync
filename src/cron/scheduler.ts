@@ -6,9 +6,12 @@ import {
   runScanAndSummarize,
   runScanOnly,
 } from '../services/pipeline.js';
+import { sendFeishuReviewReminder } from '../integrations/feishu-bot.js';
+import { WEEKLY_STEP_DEFS, getCurrentWeekContext } from '../services/weekly-review.js';
 
 let scanTask: ScheduledTask | null = null;
 let dailyTask: ScheduledTask | null = null;
+let reviewTask: ScheduledTask | null = null;
 
 export function stopCronScheduler(): void {
   if (scanTask) {
@@ -18,6 +21,10 @@ export function stopCronScheduler(): void {
   if (dailyTask) {
     dailyTask.stop();
     dailyTask = null;
+  }
+  if (reviewTask) {
+    reviewTask.stop();
+    reviewTask = null;
   }
 }
 
@@ -78,6 +85,53 @@ export function reloadCronScheduler(db: WorklogDatabase): void {
     }
   } else {
     console.log('[cron] 每日日报定时任务已关闭');
+  }
+
+  const reviewCron = cfg.reviewReminderCron.trim();
+  if (cfg.reviewReminderEnabled && reviewCron && reviewCron.toLowerCase() !== 'off') {
+    if (!cron.validate(reviewCron)) {
+      console.warn(`[cron] 无效的 REVIEW_REMINDER_CRON 表达式: "${reviewCron}"`);
+    } else {
+      console.log(`[cron] 已启动每周复盘寄生时间提醒 (${reviewCron}，周末自动静默)`);
+      reviewTask = cron.schedule(reviewCron, async () => {
+        try {
+          const ctx = getCurrentWeekContext();
+          if (ctx.isWeekend) {
+            console.log('[cron] 周末放空模式，跳过复盘提醒');
+            return;
+          }
+          const review = db.getWeeklyReview(ctx.weekKey);
+          const todayStep = review?.steps.find((s) => s.weekday === ctx.todayWeekday);
+          if (todayStep && (todayStep.status === 'completed' || todayStep.status === 'min_done')) {
+            console.log(`[cron] 今日复盘步骤已达标 (${todayStep.status})，跳过提醒`);
+            return;
+          }
+          const stepDef = WEEKLY_STEP_DEFS.find((d) => d.weekday === ctx.todayWeekday);
+          if (!stepDef) return;
+          const liveCfg = getRuntimeConfig(db);
+          const res = await sendFeishuReviewReminder(
+            {
+              weekKey: ctx.weekKey,
+              dayLabel: stepDef.dayLabel,
+              stepTitle: stepDef.title,
+              actionHint: stepDef.actionHint,
+              topicTitle: review?.topicTitle,
+              inheritedSeed: review ? undefined : db.getPreviousWeekSeed(ctx.weekStart),
+            },
+            {
+              webhookUrl: liveCfg.feishuWebhookUrl,
+              webhookSecret: liveCfg.feishuWebhookSecret,
+              webUiUrl: liveCfg.webUiUrl,
+            },
+          );
+          console.log(`[cron] 复盘提醒结果: ${res.message}`);
+        } catch (err) {
+          console.error('[cron] 每周复盘提醒执行失败:', err);
+        }
+      });
+    }
+  } else {
+    console.log('[cron] 每周复盘寄生时间提醒未开启');
   }
 }
 

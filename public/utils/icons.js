@@ -183,3 +183,10 @@ export const IconCalendar = () => html`
     <path d="M5.2 1.8v2.6M10.8 1.8v2.6M2.2 6.5h11.6" />
   <//>
 `;
+
+export const IconReview = () => html`
+  <${Svg}>
+    <path d="M3 3.5h10a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H6.5L3 14.5V4.5a1 1 0 0 1 1-1z" />
+    <path d="M5.5 7h5M5.5 9.5h3.5" />
+  <//>
+`;

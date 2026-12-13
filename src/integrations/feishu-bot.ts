@@ -130,3 +130,43 @@ export async function sendFeishuDailyReport(
 
   return { sent: true, message: `已推送 ${report.date} 日报到飞书私人群` };
 }
+
+export async function sendFeishuReviewReminder(
+  params: {
+    weekKey: string;
+    dayLabel: string;
+    stepTitle: string;
+    actionHint: string;
+    topicTitle?: string;
+    inheritedSeed?: string;
+  },
+  botConfig: FeishuBotConfig,
+): Promise<{ sent: boolean; message: string }> {
+  if (!botConfig.webhookUrl) {
+    return { sent: false, message: 'FEISHU_WEBHOOK_URL 未配置，已跳过复盘提醒推送' };
+  }
+
+  const baseUrl = botConfig.webUiUrl.replace(/\/+$/, '');
+  const reviewUrl = `${baseUrl}/#review`;
+  const lines: string[] = [
+    `**今日节奏**：${params.dayLabel} · ${params.stepTitle}（限时 20 分钟，到点即停）`,
+    params.topicTitle
+      ? `**本周切口**：${params.topicTitle}`
+      : params.inheritedSeed
+        ? `**本周切口**：尚未选定（上周预埋：${params.inheritedSeed}）`
+        : '**本周切口**：尚未选定（点击下方按钮可一键让 AI 从本周日志推荐）',
+    `**具体动作**：${params.actionHint}`,
+    '',
+    '> 防掉线底线：实在累就只打开写 **3 行字 / 5 分钟**，写完立刻关掉也不算断签。',
+  ];
+
+  await postFeishuCard(
+    { ...botConfig, webUiUrl: reviewUrl },
+    `🧩 每周 20 分钟轻量化复盘 · ${params.dayLabel} (${params.weekKey})`,
+    'green',
+    lines.join('\n'),
+    '打开复盘工作台（5 分钟启动）',
+  );
+
+  return { sent: true, message: `已推送 ${params.dayLabel} 复盘提醒到飞书群` };
+}
