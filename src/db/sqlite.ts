@@ -31,8 +31,64 @@ export interface TimelineItem {
   selected: boolean;
   feishuRecordId: string | null;
   rawCount: number;
+  version: number;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface TimelineVersionInfo {
+  version: number;
+  itemCount: number;
+  updatedAt: number;
+}
+
+export type TokenUsageOperation =
+  | 'timeline_analyze'
+  | 'daily_report'
+  | 'review_suggest'
+  | 'review_draft';
+
+export interface NewTokenUsageRecord {
+  operation: TokenUsageOperation;
+  model: string;
+  targetDate?: string | null;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  durationMs?: number;
+  success?: boolean;
+}
+
+export interface TokenUsageRecord {
+  id: number;
+  operation: TokenUsageOperation;
+  model: string;
+  targetDate: string | null;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  durationMs: number;
+  success: boolean;
+  createdAt: number;
+}
+
+export interface TokenUsageAggregate {
+  callCount: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
+export interface TokenUsageStats {
+  summary: TokenUsageAggregate & {
+    todayTokens: number;
+    last7dTokens: number;
+    last30dTokens: number;
+  };
+  byOperation: Array<TokenUsageAggregate & { operation: string }>;
+  byModel: Array<TokenUsageAggregate & { model: string }>;
+  byDay: Array<TokenUsageAggregate & { date: string }>;
+  recent: TokenUsageRecord[];
 }
 
 export interface NewTimelineItem {
@@ -47,6 +103,7 @@ export interface NewTimelineItem {
   source: string;
   selected: boolean;
   rawCount: number;
+  version?: number;
 }
 
 export interface UpdateTimelinePatch {
@@ -97,6 +154,7 @@ interface TimelineRow {
   selected: number;
   feishu_record_id: string | null;
   raw_count: number;
+  version?: number;
   created_at: number;
   updated_at: number;
 }
@@ -130,6 +188,7 @@ function mapRow(row: TimelineRow): TimelineItem {
     selected: row.selected === 1,
     feishuRecordId: row.feishu_record_id,
     rawCount: row.raw_count,
+    version: Number(row.version ?? 1),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -166,6 +225,7 @@ export class WorklogDatabase {
         selected INTEGER NOT NULL DEFAULT 1,
         feishu_record_id TEXT,
         raw_count INTEGER NOT NULL DEFAULT 1,
+        version INTEGER NOT NULL DEFAULT 1,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
@@ -233,6 +293,22 @@ export class WorklogDatabase {
         UNIQUE(review_id, weekday),
         FOREIGN KEY (review_id) REFERENCES weekly_reviews(id) ON DELETE CASCADE
       );
+
+      CREATE TABLE IF NOT EXISTS llm_token_usage (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        operation TEXT NOT NULL,
+        model TEXT NOT NULL,
+        target_date TEXT,
+        prompt_tokens INTEGER NOT NULL DEFAULT 0,
+        completion_tokens INTEGER NOT NULL DEFAULT 0,
+        total_tokens INTEGER NOT NULL DEFAULT 0,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        success INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_token_usage_created ON llm_token_usage(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_token_usage_date ON llm_token_usage(target_date);
     `);
 
     // Safe migrations for existing databases
@@ -242,6 +318,16 @@ export class WorklogDatabase {
       } catch {
         // Column already exists
       }
+    }
+    try {
+      this.db.exec('ALTER TABLE timeline_items ADD COLUMN version INTEGER NOT NULL DEFAULT 1');
+    } catch {
+      // Column already exists
+    }
+    try {
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_timeline_date_version ON timeline_items(date, version)');
+    } catch {
+      // Index creation error ignored
     }
   }
 
@@ -346,26 +432,71 @@ export class WorklogDatabase {
     return rows.map((r) => r.project);
   }
 
-  insertTimelineItems(items: NewTimelineItem[]): TimelineItem[] {
+  getLatestTimelineVersion(date: string): number {
+    const row = this.db
+      .prepare('SELECT COALESCE(MAX(version), 0) AS max_ver FROM timeline_items WHERE date = ?')
+      .get(date) as { max_ver: number } | undefined;
+    return Number(row?.max_ver ?? 0);
+  }
+
+  listTimelineVersions(date: string): TimelineVersionInfo[] {
+    const rows = this.db
+      .prepare(
+        `SELECT version, COUNT(*) AS item_count, MAX(updated_at) AS updated_at
+         FROM timeline_items
+         WHERE date = ?
+         GROUP BY version
+         ORDER BY version DESC`,
+      )
+      .all(date) as Array<{ version: number; item_count: number; updated_at: number }>;
+    return rows.map((r) => ({
+      version: Number(r.version ?? 1),
+      itemCount: Number(r.item_count ?? 0),
+      updatedAt: Number(r.updated_at ?? 0),
+    }));
+  }
+
+  insertTimelineItems(
+    items: NewTimelineItem[],
+    options: { version?: number } = {},
+  ): TimelineItem[] {
     if (items.length === 0) return [];
     const now = Date.now();
     const stmt = this.db.prepare(`
       INSERT INTO timeline_items (
         date, start_time, end_time, project, touched_projects, title, summary, category,
-        source, status, selected, raw_count, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)
+        source, status, selected, raw_count, version, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?)
     `);
 
     const checkStmt = this.db.prepare(`
       SELECT id FROM timeline_items
-      WHERE date = ? AND start_time = ? AND end_time = ? AND project = ? AND title = ?
+      WHERE date = ? AND version = ? AND start_time = ? AND end_time = ? AND project = ? AND title = ?
       LIMIT 1
     `);
 
+    const dateVersionCache = new Map<string, number>();
+    const resolveVersion = (item: NewTimelineItem): number => {
+      if (typeof options.version === 'number' && options.version >= 1) {
+        return Math.floor(options.version);
+      }
+      if (typeof item.version === 'number' && item.version >= 1) {
+        return Math.floor(item.version);
+      }
+      let cached = dateVersionCache.get(item.date);
+      if (cached === undefined) {
+        cached = Math.max(1, this.getLatestTimelineVersion(item.date));
+        dateVersionCache.set(item.date, cached);
+      }
+      return cached;
+    };
+
     const insertedIds: number[] = [];
     for (const item of items) {
+      const version = resolveVersion(item);
       const existing = checkStmt.get(
         item.date,
+        version,
         item.startTime,
         item.endTime,
         item.project,
@@ -385,6 +516,7 @@ export class WorklogDatabase {
         item.source,
         item.selected ? 1 : 0,
         item.rawCount,
+        version,
         now,
         now,
       );
@@ -394,10 +526,28 @@ export class WorklogDatabase {
     return this.getItemsByIds(insertedIds);
   }
 
-  listTimelineItems(date?: string): TimelineItem[] {
+  listTimelineItems(date?: string, version?: number): TimelineItem[] {
+    if (date && typeof version === 'number' && Number.isInteger(version) && version >= 1) {
+      const stmt = this.db.prepare(
+        'SELECT * FROM timeline_items WHERE date = ? AND version = ? ORDER BY date DESC, start_time DESC, id DESC',
+      );
+      const rows = stmt.all(date, version) as unknown as TimelineRow[];
+      return rows.map(mapRow);
+    }
     const sql = date
-      ? 'SELECT * FROM timeline_items WHERE date = ? ORDER BY date DESC, start_time DESC, id DESC'
-      : 'SELECT * FROM timeline_items ORDER BY date DESC, start_time DESC, id DESC LIMIT 1000';
+      ? `SELECT t.* FROM timeline_items t
+         WHERE t.date = ?
+           AND (
+             t.version = (SELECT MAX(t2.version) FROM timeline_items t2 WHERE t2.date = t.date)
+             OR t.status = 'reported'
+           )
+         ORDER BY t.date DESC, t.start_time DESC, t.id DESC`
+      : `SELECT t.* FROM timeline_items t
+         WHERE (
+           t.version = (SELECT MAX(t2.version) FROM timeline_items t2 WHERE t2.date = t.date)
+           OR t.status = 'reported'
+         )
+         ORDER BY t.date DESC, t.start_time DESC, t.id DESC LIMIT 1000`;
     const stmt = this.db.prepare(sql);
     const rows = (date ? stmt.all(date) : stmt.all()) as unknown as TimelineRow[];
     return rows.map(mapRow);
@@ -405,7 +555,13 @@ export class WorklogDatabase {
 
   listTimelineItemsByDateRange(startDate: string, endDate: string): TimelineItem[] {
     const stmt = this.db.prepare(
-      'SELECT * FROM timeline_items WHERE date >= ? AND date <= ? ORDER BY date ASC, start_time ASC, id ASC',
+      `SELECT t.* FROM timeline_items t
+       WHERE t.date >= ? AND t.date <= ?
+         AND (
+           t.version = (SELECT MAX(t2.version) FROM timeline_items t2 WHERE t2.date = t.date)
+           OR t.status = 'reported'
+         )
+       ORDER BY t.date ASC, t.start_time ASC, t.id ASC`,
     );
     const rows = stmt.all(startDate, endDate) as unknown as TimelineRow[];
     return rows.map(mapRow);
@@ -413,7 +569,10 @@ export class WorklogDatabase {
 
   listSelectedDraftItems(): TimelineItem[] {
     const stmt = this.db.prepare(
-      "SELECT * FROM timeline_items WHERE selected = 1 AND status = 'draft' ORDER BY date ASC, start_time ASC",
+      `SELECT t.* FROM timeline_items t
+       WHERE t.selected = 1 AND t.status = 'draft'
+         AND t.version = (SELECT MAX(t2.version) FROM timeline_items t2 WHERE t2.date = t.date)
+       ORDER BY t.date ASC, t.start_time ASC`,
     );
     const rows = stmt.all() as unknown as TimelineRow[];
     return rows.map(mapRow);
@@ -492,10 +651,17 @@ export class WorklogDatabase {
     project: string,
     startTime: string,
     endTime: string,
+    options: { excludeDraft?: boolean } = {},
   ): boolean {
+    const statusClause = options.excludeDraft ? "AND t.status != 'draft'" : '';
     const stmt = this.db.prepare(`
-      SELECT 1 FROM timeline_items
-      WHERE date = ? AND project = ? AND start_time <= ? AND end_time >= ?
+      SELECT 1 FROM timeline_items t
+      WHERE t.date = ? AND t.project = ? AND t.start_time <= ? AND t.end_time >= ?
+        ${statusClause}
+        AND (
+          t.version = (SELECT MAX(t2.version) FROM timeline_items t2 WHERE t2.date = t.date)
+          OR t.status = 'reported'
+        )
       LIMIT 1
     `);
     return Boolean(stmt.get(date, project, startTime, endTime));
@@ -702,6 +868,218 @@ export class WorklogDatabase {
       pushed: row.pushed === 1,
       updatedAt: row.updated_at,
     }));
+  }
+
+  recordTokenUsage(record: NewTokenUsageRecord): void {
+    const promptTokens = Math.max(0, Math.round(record.promptTokens || 0));
+    const completionTokens = Math.max(0, Math.round(record.completionTokens || 0));
+    const totalTokens = Math.max(
+      promptTokens + completionTokens,
+      Math.round(record.totalTokens || 0),
+    );
+    const durationMs = Math.max(0, Math.round(record.durationMs ?? 0));
+    this.db
+      .prepare(
+        `INSERT INTO llm_token_usage (
+          operation, model, target_date, prompt_tokens, completion_tokens,
+          total_tokens, duration_ms, success, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        record.operation,
+        record.model || 'unknown',
+        record.targetDate ?? null,
+        promptTokens,
+        completionTokens,
+        totalTokens,
+        durationMs,
+        record.success === false ? 0 : 1,
+        Date.now(),
+      );
+  }
+
+  getTokenUsageStats(days = 30, recentLimit = 30): TokenUsageStats {
+    const clampedDays = Math.min(365, Math.max(1, Math.round(days || 30)));
+    const clampedLimit = Math.min(200, Math.max(1, Math.round(recentLimit || 30)));
+
+    const now = new Date();
+    const startOfToday = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+      0,
+      0,
+      0,
+      0,
+    ).getTime();
+    const startOf7d = startOfToday - 6 * 86400 * 1000;
+    const startOf30d = startOfToday - 29 * 86400 * 1000;
+    const startOfRange = startOfToday - (clampedDays - 1) * 86400 * 1000;
+
+    const totalRow = this.db
+      .prepare(
+        `SELECT
+           COUNT(*) AS call_count,
+           COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+           COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+           COALESCE(SUM(total_tokens), 0) AS total_tokens
+         FROM llm_token_usage`,
+      )
+      .get() as {
+      call_count: number;
+      prompt_tokens: number;
+      completion_tokens: number;
+      total_tokens: number;
+    };
+
+    const sumSince = (ts: number): number => {
+      const r = this.db
+        .prepare(
+          'SELECT COALESCE(SUM(total_tokens), 0) AS total_tokens FROM llm_token_usage WHERE created_at >= ?',
+        )
+        .get(ts) as { total_tokens: number } | undefined;
+      return Number(r?.total_tokens ?? 0);
+    };
+
+    const opRows = this.db
+      .prepare(
+        `SELECT
+           operation,
+           COUNT(*) AS call_count,
+           COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+           COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+           COALESCE(SUM(total_tokens), 0) AS total_tokens
+         FROM llm_token_usage
+         WHERE created_at >= ?
+         GROUP BY operation
+         ORDER BY total_tokens DESC`,
+      )
+      .all(startOfRange) as Array<{
+      operation: string;
+      call_count: number;
+      prompt_tokens: number;
+      completion_tokens: number;
+      total_tokens: number;
+    }>;
+
+    const modelRows = this.db
+      .prepare(
+        `SELECT
+           model,
+           COUNT(*) AS call_count,
+           COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+           COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+           COALESCE(SUM(total_tokens), 0) AS total_tokens
+         FROM llm_token_usage
+         WHERE created_at >= ?
+         GROUP BY model
+         ORDER BY total_tokens DESC`,
+      )
+      .all(startOfRange) as Array<{
+      model: string;
+      call_count: number;
+      prompt_tokens: number;
+      completion_tokens: number;
+      total_tokens: number;
+    }>;
+
+    const rangeRows = this.db
+      .prepare(
+        `SELECT prompt_tokens, completion_tokens, total_tokens, created_at
+         FROM llm_token_usage
+         WHERE created_at >= ?
+         ORDER BY created_at DESC`,
+      )
+      .all(startOfRange) as Array<{
+      prompt_tokens: number;
+      completion_tokens: number;
+      total_tokens: number;
+      created_at: number;
+    }>;
+
+    const dayMap = new Map<
+      string,
+      { callCount: number; promptTokens: number; completionTokens: number; totalTokens: number }
+    >();
+    for (const r of rangeRows) {
+      const dt = new Date(r.created_at);
+      const dayKey = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+      const cur = dayMap.get(dayKey) ?? {
+        callCount: 0,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+      };
+      cur.callCount += 1;
+      cur.promptTokens += Number(r.prompt_tokens ?? 0);
+      cur.completionTokens += Number(r.completion_tokens ?? 0);
+      cur.totalTokens += Number(r.total_tokens ?? 0);
+      dayMap.set(dayKey, cur);
+    }
+
+    const byDay = [...dayMap.entries()]
+      .sort(([a], [b]) => b.localeCompare(a))
+      .map(([date, agg]) => ({ date, ...agg }));
+
+    const recentRows = this.db
+      .prepare(
+        `SELECT id, operation, model, target_date, prompt_tokens, completion_tokens,
+                total_tokens, duration_ms, success, created_at
+         FROM llm_token_usage
+         ORDER BY created_at DESC, id DESC
+         LIMIT ?`,
+      )
+      .all(clampedLimit) as Array<{
+      id: number;
+      operation: string;
+      model: string;
+      target_date: string | null;
+      prompt_tokens: number;
+      completion_tokens: number;
+      total_tokens: number;
+      duration_ms: number;
+      success: number;
+      created_at: number;
+    }>;
+
+    return {
+      summary: {
+        callCount: Number(totalRow?.call_count ?? 0),
+        promptTokens: Number(totalRow?.prompt_tokens ?? 0),
+        completionTokens: Number(totalRow?.completion_tokens ?? 0),
+        totalTokens: Number(totalRow?.total_tokens ?? 0),
+        todayTokens: sumSince(startOfToday),
+        last7dTokens: sumSince(startOf7d),
+        last30dTokens: sumSince(startOf30d),
+      },
+      byOperation: opRows.map((r) => ({
+        operation: r.operation,
+        callCount: Number(r.call_count ?? 0),
+        promptTokens: Number(r.prompt_tokens ?? 0),
+        completionTokens: Number(r.completion_tokens ?? 0),
+        totalTokens: Number(r.total_tokens ?? 0),
+      })),
+      byModel: modelRows.map((r) => ({
+        model: r.model,
+        callCount: Number(r.call_count ?? 0),
+        promptTokens: Number(r.prompt_tokens ?? 0),
+        completionTokens: Number(r.completion_tokens ?? 0),
+        totalTokens: Number(r.total_tokens ?? 0),
+      })),
+      byDay,
+      recent: recentRows.map((r) => ({
+        id: r.id,
+        operation: r.operation as TokenUsageOperation,
+        model: r.model,
+        targetDate: r.target_date,
+        promptTokens: Number(r.prompt_tokens ?? 0),
+        completionTokens: Number(r.completion_tokens ?? 0),
+        totalTokens: Number(r.total_tokens ?? 0),
+        durationMs: Number(r.duration_ms ?? 0),
+        success: r.success === 1,
+        createdAt: r.created_at,
+      })),
+    };
   }
 
   listAvailableDates(): string[] {

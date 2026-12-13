@@ -17,6 +17,7 @@ import {
   sendFeishuBotReminder,
   sendFeishuDailyReport,
 } from '../integrations/feishu-bot.js';
+import { normalizeAnalyzeConcurrency, runWithConcurrency } from './concurrency.js';
 import {
   getOffsetLocalDate,
   isRecordCoveredByTimeline,
@@ -105,6 +106,8 @@ export interface JobStatus {
   analyzeTotalDays: number;
   analyzeDoneDays: number;
   analyzeCurrentDate: string | null;
+  analyzeActiveDates: string[];
+  analyzeConcurrency: number;
   lastJobId: number;
   lastMessage: string;
   lastError: string | null;
@@ -119,6 +122,8 @@ const jobStatus: JobStatus = {
   analyzeTotalDays: 0,
   analyzeDoneDays: 0,
   analyzeCurrentDate: null,
+  analyzeActiveDates: [],
+  analyzeConcurrency: 2,
   lastJobId: 0,
   lastMessage: '',
   lastError: null,
@@ -127,7 +132,7 @@ const jobStatus: JobStatus = {
 };
 
 export function getJobStatus(): JobStatus {
-  return { ...jobStatus };
+  return { ...jobStatus, analyzeActiveDates: [...jobStatus.analyzeActiveDates] };
 }
 
 function getCursorKey(scannerName: string): string {
@@ -304,12 +309,18 @@ export async function runScanOnly(
 export async function runAnalyzeBlocks(
   db: WorklogDatabase,
   pendingBlocks: ActivityBlock[],
-  options: { notifyBot?: boolean; onDayProgress?: (done: number, total: number, date: string) => void } = {},
+  options: {
+    notifyBot?: boolean;
+    concurrency?: number;
+    createNewVersion?: boolean;
+    onDayProgress?: (done: number, total: number, date: string, activeDates: string[]) => void;
+  } = {},
 ): Promise<{
   insertedItems: TimelineItem[];
   usedLlm: boolean;
   botNotified: boolean;
   botMessage: string;
+  tokenUsage: { promptTokens: number; completionTokens: number; totalTokens: number };
 }> {
   if (pendingBlocks.length === 0) {
     return {
@@ -317,10 +328,15 @@ export async function runAnalyzeBlocks(
       usedLlm: false,
       botNotified: false,
       botMessage: '没有待整理的记录',
+      tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
     };
   }
 
   const cfg = getRuntimeConfig(db);
+  const concurrency = normalizeAnalyzeConcurrency(
+    options.concurrency ?? cfg.analyzeConcurrency,
+    2,
+  );
 
   // Group blocks by date so each LLM call processes one day at a time
   const byDate = new Map<string, ActivityBlock[]>();
@@ -331,29 +347,62 @@ export async function runAnalyzeBlocks(
   }
   const sortedDays = [...byDate.entries()].sort(([a], [b]) => a.localeCompare(b));
 
-  const insertedItems: TimelineItem[] = [];
   let anyUsedLlm = false;
-
+  let doneDays = 0;
+  let promptTokens = 0;
+  let completionTokens = 0;
+  let totalTokens = 0;
+  const activeDates = new Set<string>();
   const excludeSet = new Set(db.getExcludeProjects());
 
-  for (let i = 0; i < sortedDays.length; i++) {
-    const [date, dayBlocks] = sortedDays[i];
-    options.onDayProgress?.(i, sortedDays.length, date);
+  const perDayInserted = await runWithConcurrency(
+    sortedDays,
+    concurrency,
+    async ([date, dayBlocks]) => {
+      activeDates.add(date);
+      options.onDayProgress?.(doneDays, sortedDays.length, date, [...activeDates].sort());
+      try {
+        const { items: summarized, usedLlm, usage } = await summarizeBlocks(dayBlocks, {
+          apiKey: cfg.openaiApiKey,
+          baseUrl: cfg.openaiBaseUrl,
+          model: cfg.openaiModel,
+        });
+        if (usedLlm) anyUsedLlm = true;
+        if (usage) {
+          promptTokens += usage.promptTokens;
+          completionTokens += usage.completionTokens;
+          totalTokens += usage.totalTokens;
+          db.recordTokenUsage({
+            operation: 'timeline_analyze',
+            model: usage.model,
+            targetDate: date,
+            promptTokens: usage.promptTokens,
+            completionTokens: usage.completionTokens,
+            totalTokens: usage.totalTokens,
+            durationMs: usage.durationMs,
+            success: usedLlm,
+          });
+        }
 
-    const { items: summarized, usedLlm } = await summarizeBlocks(dayBlocks, {
-      apiKey: cfg.openaiApiKey,
-      baseUrl: cfg.openaiBaseUrl,
-      model: cfg.openaiModel,
-    });
-    if (usedLlm) anyUsedLlm = true;
+        const adjusted = summarized.map((item) =>
+          excludeSet.has(item.project) ? { ...item, selected: false } : item,
+        );
+        if (adjusted.length === 0) {
+          return [] as TimelineItem[];
+        }
+        const targetVersion = options.createNewVersion
+          ? db.getLatestTimelineVersion(date) + 1
+          : undefined;
+        return db.insertTimelineItems(adjusted, { version: targetVersion });
+      } finally {
+        activeDates.delete(date);
+        doneDays += 1;
+        options.onDayProgress?.(doneDays, sortedDays.length, date, [...activeDates].sort());
+      }
+    },
+  );
 
-    const adjusted = summarized.map((item) =>
-      excludeSet.has(item.project) ? { ...item, selected: false } : item,
-    );
-    const inserted = db.insertTimelineItems(adjusted);
-    insertedItems.push(...inserted);
-    options.onDayProgress?.(i + 1, sortedDays.length, date);
-  }
+  const insertedItems = perDayInserted.flat();
 
   let botNotified = false;
   let botMessage = '未启用群机器人推送';
@@ -373,23 +422,31 @@ export async function runAnalyzeBlocks(
     usedLlm: anyUsedLlm,
     botNotified,
     botMessage,
+    tokenUsage: { promptTokens, completionTokens, totalTokens },
   };
 }
 
 export function triggerAsyncAnalyze(
   db: WorklogDatabase,
   pendingBlocks: ActivityBlock[],
-  options: { notifyBot?: boolean } = {},
-): { started: boolean; jobId: number; blocksCount: number } {
+  options: { notifyBot?: boolean; concurrency?: number; createNewVersion?: boolean } = {},
+): { started: boolean; jobId: number; blocksCount: number; concurrency: number } {
+  const cfg = getRuntimeConfig(db);
+  const concurrency = normalizeAnalyzeConcurrency(
+    options.concurrency ?? cfg.analyzeConcurrency,
+    2,
+  );
   if (pendingBlocks.length === 0 || jobStatus.analyzeRunning) {
     return {
       started: false,
       jobId: jobStatus.lastJobId,
       blocksCount: pendingBlocks.length,
+      concurrency,
     };
   }
 
   const distinctDays = new Set(pendingBlocks.map((b) => b.date)).size;
+  const effectiveConcurrency = Math.min(concurrency, Math.max(1, distinctDays));
   const jobId = jobStatus.lastJobId + 1;
   jobStatus.lastJobId = jobId;
   jobStatus.analyzeRunning = true;
@@ -397,23 +454,33 @@ export function triggerAsyncAnalyze(
   jobStatus.analyzeTotalDays = distinctDays;
   jobStatus.analyzeDoneDays = 0;
   jobStatus.analyzeCurrentDate = null;
+  jobStatus.analyzeActiveDates = [];
+  jobStatus.analyzeConcurrency = effectiveConcurrency;
   jobStatus.lastError = null;
-  jobStatus.lastMessage = `正在按天分析（共 ${distinctDays} 天 / ${pendingBlocks.length} 个时间块）`;
+  jobStatus.lastMessage = `正在按天分析（共 ${distinctDays} 天 / ${pendingBlocks.length} 个时间块，${effectiveConcurrency} 并发）`;
 
   void (async () => {
     try {
       const res = await runAnalyzeBlocks(db, pendingBlocks, {
         ...options,
-        onDayProgress: (done, total, date) => {
+        concurrency: effectiveConcurrency,
+        onDayProgress: (done, total, date, activeDates) => {
           jobStatus.analyzeDoneDays = done;
           jobStatus.analyzeTotalDays = total;
-          jobStatus.analyzeCurrentDate = date;
-          jobStatus.lastMessage = `正在分析 ${date}（已完成 ${done}/${total} 天）`;
+          jobStatus.analyzeActiveDates = activeDates;
+          jobStatus.analyzeCurrentDate = activeDates[0] ?? date;
+          const activeText = activeDates.length > 0 ? activeDates.join(', ') : date;
+          jobStatus.lastMessage = `正在分析 ${activeText}（已完成 ${done}/${total} 天，${effectiveConcurrency} 并发）`;
         },
       });
       jobStatus.lastInsertedCount = res.insertedItems.length;
       jobStatus.lastCompletedAt = Date.now();
-      jobStatus.lastMessage = `分析完成（${distinctDays} 天）：新增 ${res.insertedItems.length} 个节点`;
+      const tokenTip =
+        res.tokenUsage.totalTokens > 0
+          ? `，消耗 ${res.tokenUsage.totalTokens.toLocaleString()} tokens`
+          : '';
+      const modeTip = options.createNewVersion ? '（已生成新版本）' : '';
+      jobStatus.lastMessage = `分析完成（${distinctDays} 天）${modeTip}：新增 ${res.insertedItems.length} 个节点${tokenTip}`;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       jobStatus.lastError = msg;
@@ -424,10 +491,11 @@ export function triggerAsyncAnalyze(
       jobStatus.analyzeTotalDays = 0;
       jobStatus.analyzeDoneDays = 0;
       jobStatus.analyzeCurrentDate = null;
+      jobStatus.analyzeActiveDates = [];
     }
   })();
 
-  return { started: true, jobId, blocksCount: pendingBlocks.length };
+  return { started: true, jobId, blocksCount: pendingBlocks.length, concurrency: effectiveConcurrency };
 }
 
 export function getPendingBlocksFromDb(
@@ -438,6 +506,7 @@ export function getPendingBlocksFromDb(
     lookbackDays?: number;
     startDate?: string;
     endDate?: string;
+    ignoreDraftCoverage?: boolean;
   } = {},
 ): ActivityBlock[] {
   const cfg = getRuntimeConfig(db);
@@ -460,11 +529,13 @@ export function getPendingBlocksFromDb(
 
   // Filter out individual raw records already covered by existing timeline items
   // (prevents duplicate nodes when a work session crosses the 18:30 daily report cutoff)
+  const ignoreDraft = Boolean(options.ignoreDraftCoverage);
   const timelineByDate = new Map<string, TimelineItem[]>();
   const uncoveredRecords = records.filter((r) => {
     let existing = timelineByDate.get(r.date);
     if (!existing) {
-      existing = db.listTimelineItems(r.date);
+      const rawList = db.listTimelineItems(r.date);
+      existing = ignoreDraft ? rawList.filter((it) => it.status !== 'draft') : rawList;
       timelineByDate.set(r.date, existing);
     }
     return !isRecordCoveredByTimeline(r, existing);
@@ -480,7 +551,10 @@ export function getPendingBlocksFromDb(
   }));
   const allBlocks = groupActivitiesIntoBlocks(activities, cfg.blockGapMinutes);
   return allBlocks.filter(
-    (b) => !db.hasTimelineCoverage(b.date, b.project, b.startTime, b.endTime),
+    (b) =>
+      !db.hasTimelineCoverage(b.date, b.project, b.startTime, b.endTime, {
+        excludeDraft: ignoreDraft,
+      }),
   );
 }
 
@@ -594,6 +668,19 @@ export async function runDailyReport(
     },
     { windowLabel },
   );
+
+  if (report.usage) {
+    db.recordTokenUsage({
+      operation: 'daily_report',
+      model: report.usage.model,
+      targetDate,
+      promptTokens: report.usage.promptTokens,
+      completionTokens: report.usage.completionTokens,
+      totalTokens: report.usage.totalTokens,
+      durationMs: report.usage.durationMs,
+      success: report.usedLlm,
+    });
+  }
 
   if (options.notify === false) {
     db.saveDailyReport({

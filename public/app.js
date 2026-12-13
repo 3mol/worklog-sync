@@ -70,6 +70,10 @@ function App() {
   const [rangeModal, setRangeModal] = useState(null);
 
   const [timelineItems, setTimelineItems] = useState([]);
+  const [timelineVersions, setTimelineVersions] = useState([]);
+  const [selectedVersion, setSelectedVersion] = useState(null);
+  const [activeVersion, setActiveVersion] = useState(null);
+  const [latestVersion, setLatestVersion] = useState(null);
   const [rawItems, setRawItems] = useState([]);
   const [reportItems, setReportItems] = useState([]);
 
@@ -189,6 +193,7 @@ function App() {
     targetTab = activeTab,
     targetDate = selectedDate,
     targetMode = dateMode,
+    targetVersion = selectedVersion,
   ) {
     let q = '';
     if (targetMode === 'week' && targetDate) {
@@ -196,12 +201,18 @@ function App() {
       q = `?startDate=${encodeURIComponent(wk[0])}&endDate=${encodeURIComponent(wk[6])}`;
     } else if (targetMode === 'day' && targetDate) {
       q = `?date=${encodeURIComponent(targetDate)}`;
+      if (targetTab === 'gantt' && targetVersion) {
+        q += `&version=${encodeURIComponent(String(targetVersion))}`;
+      }
     }
     if (targetTab === 'gantt') {
       const res = await fetch(`/api/timeline${q}`);
       const data = await res.json();
       setTimelineItems(data.items || []);
       setSelectedDateRawCount(Number(data.rawCount ?? 0));
+      setTimelineVersions(Array.isArray(data.versions) ? data.versions : []);
+      setActiveVersion(data.activeVersion ?? null);
+      setLatestVersion(data.latestVersion ?? null);
       setAllocRefreshToken((n) => n + 1);
     } else if (targetTab === 'raw') {
       const res = await fetch(`/api/raw${q}`);
@@ -227,13 +238,18 @@ function App() {
         });
       } else if (st.analyzeRunning) {
         wasAnalyzeRunningRef.current = true;
+        const activeList =
+          Array.isArray(st.analyzeActiveDates) && st.analyzeActiveDates.length > 0
+            ? st.analyzeActiveDates.join(', ')
+            : st.analyzeCurrentDate || '';
+        const concTag = st.analyzeConcurrency > 1 ? ` · ${st.analyzeConcurrency} 并发` : '';
         const dayInfo =
           st.analyzeTotalDays > 0
-            ? `${st.analyzeCurrentDate || ''}（${st.analyzeDoneDays}/${st.analyzeTotalDays} 天）`
+            ? `${activeList}（${st.analyzeDoneDays}/${st.analyzeTotalDays} 天${concTag}）`
             : `${st.analyzeBlocksCount} 个时间块`;
         setProgress({
           text: `正在按天分析工作时间块 · ${dayInfo}`,
-          sub: '每天分析完成后会自动保存',
+          sub: '保留当前展示版本，完成后自动写入新版本',
         });
       } else {
         if (wasAnalyzeRunningRef.current) {
@@ -244,9 +260,10 @@ function App() {
           } else {
             showToast(st.lastMessage || '分析完成');
           }
+          setSelectedVersion(null);
           const resolved = await loadDates(false);
           await loadConfig();
-          await refreshData(activeTab, resolved);
+          await refreshData(activeTab, resolved, dateMode, null);
         } else {
           setProgress(null);
         }
@@ -644,8 +661,8 @@ function App() {
           refreshToken=${datesRefreshToken}
           showAllocation=${activeTab === 'gantt' ? showAllocation : undefined}
           onToggleAllocation=${activeTab === 'gantt' ? toggleAllocation : undefined}
-          onSelectDate=${(d) => setSelectedDate(d)}
-          onDateModeChange=${(m) => setDateMode(m)}
+          onSelectDate=${(d) => { setSelectedVersion(null); setSelectedDate(d); }}
+          onDateModeChange=${(m) => { setSelectedVersion(null); setDateMode(m); }}
           onDatesLoaded=${setDates}
         />`}
 
@@ -678,6 +695,13 @@ function App() {
           onKeywordChange=${setKeyword}
           selectedId=${selectedGanttId}
           onSelectId=${setSelectedGanttId}
+          versions=${timelineVersions}
+          activeVersion=${activeVersion}
+          latestVersion=${latestVersion}
+          onSelectVersion=${(v) => {
+            setSelectedVersion(v);
+            refreshData('gantt', selectedDate, dateMode, v);
+          }}
           excludeProjects=${excludeProjects}
           onContextMenuProject=${(project, x, y) => setCtxMenu({ project, x, y })}
           onAnalyzeDate=${(d) =>

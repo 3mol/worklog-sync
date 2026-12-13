@@ -116,11 +116,29 @@ app.get('/api/timeline', (c) => {
     return c.json({ items });
   }
   const date = c.req.query('date') || undefined;
-  const items = db.listTimelineItems(date);
+  const versionRaw = c.req.query('version');
+  const parsedVersion =
+    versionRaw !== undefined && /^\d+$/.test(versionRaw) && Number(versionRaw) >= 1
+      ? Number(versionRaw)
+      : undefined;
+  const versions = date ? db.listTimelineVersions(date) : [];
+  const items = db.listTimelineItems(date, parsedVersion);
+  const latestVersion = versions.length > 0 ? versions[0].version : 1;
   return c.json({
     items,
     rawCount: date ? db.countRawActivitiesByDate(date) : undefined,
+    versions: date ? versions : undefined,
+    activeVersion: date ? (parsedVersion ?? latestVersion) : undefined,
+    latestVersion: date ? latestVersion : undefined,
   });
+});
+
+app.get('/api/token-usage', (c) => {
+  const daysRaw = Number(c.req.query('days') || 30);
+  const limitRaw = Number(c.req.query('limit') || 30);
+  const days = Number.isFinite(daysRaw) ? daysRaw : 30;
+  const limit = Number.isFinite(limitRaw) ? limitRaw : 30;
+  return c.json(db.getTokenUsageStats(days, limit));
 });
 
 app.get('/api/raw', (c) => {
@@ -184,6 +202,7 @@ app.post('/api/analyze', async (c) => {
       date?: string;
       force?: boolean;
       notifyBot?: boolean;
+      concurrency?: number;
     };
 
     if (getJobStatus().analyzeRunning) {
@@ -195,45 +214,43 @@ app.post('/api/analyze', async (c) => {
       });
     }
 
+    const isForce = Boolean(body.force);
     let pendingBlocks;
-    let deletedDraftCount = 0;
 
+    // Non-destructive re-analysis: never delete existing draft items up front.
+    // Instead, include draft-covered blocks and write a new version per day upon completion.
     if (body.startDate || body.endDate) {
       const start = body.startDate || body.endDate!;
       const end = body.endDate || body.startDate!;
       parseLocalDateBounds(start, end);
-      if (body.force) {
-        deletedDraftCount = db.deleteDraftItemsByDateRange(start, end);
-      }
-      pendingBlocks = getPendingBlocksFromDb(db, { startDate: start, endDate: end });
+      pendingBlocks = getPendingBlocksFromDb(db, {
+        startDate: start,
+        endDate: end,
+        ignoreDraftCoverage: isForce,
+      });
     } else {
       const todayStr = getTodayLocalDate();
       const targetDate = body.date || todayStr;
 
-      if (body.force) {
-        if (body.range === '7d') {
-          deletedDraftCount = db.deleteDraftItemsByDateRange(
-            formatLocalDate(getStartOfLocalDay(7)),
-            todayStr,
-          );
-        } else if (body.range === '30d') {
-          deletedDraftCount = db.deleteDraftItemsByDateRange(
-            formatLocalDate(getStartOfLocalDay(30)),
-            todayStr,
-          );
-        } else if (!body.range || body.range === 'today') {
-          deletedDraftCount = db.deleteDraftItemsByDate(targetDate);
-        }
-      }
-
       if (body.range === '7d') {
-        pendingBlocks = getPendingBlocksFromDb(db, { lookbackDays: 7 });
+        pendingBlocks = getPendingBlocksFromDb(db, {
+          lookbackDays: 7,
+          ignoreDraftCoverage: isForce,
+        });
       } else if (body.range === '30d') {
-        pendingBlocks = getPendingBlocksFromDb(db, { lookbackDays: 30 });
+        pendingBlocks = getPendingBlocksFromDb(db, {
+          lookbackDays: 30,
+          ignoreDraftCoverage: isForce,
+        });
       } else if (body.range === 'all') {
-        pendingBlocks = getPendingBlocksFromDb(db, {});
+        pendingBlocks = getPendingBlocksFromDb(db, {
+          ignoreDraftCoverage: isForce,
+        });
       } else {
-        pendingBlocks = getPendingBlocksFromDb(db, { date: targetDate });
+        pendingBlocks = getPendingBlocksFromDb(db, {
+          date: targetDate,
+          ignoreDraftCoverage: isForce,
+        });
       }
     }
 
@@ -241,18 +258,20 @@ app.post('/api/analyze', async (c) => {
       return c.json({
         started: false,
         blocksCount: 0,
-        deletedDraftCount,
+        deletedDraftCount: 0,
         message: '没有待分析的时间块（已全部整理或暂无原始记录）',
       });
     }
     const job = triggerAsyncAnalyze(db, pendingBlocks, {
       notifyBot: body.notifyBot ?? false,
+      createNewVersion: isForce,
+      concurrency: body.concurrency,
     });
     return c.json({
       ...job,
-      deletedDraftCount,
+      deletedDraftCount: 0,
       message: job.started
-        ? `已启动${body.force ? '重新' : ''}分析（${job.blocksCount} 个时间块）`
+        ? `已启动${isForce ? '重新' : ''}分析（${job.blocksCount} 个时间块，${job.concurrency} 并发${isForce ? '，完成后自动切换新版本' : ''}）`
         : '已有分析任务正在运行',
     });
   } catch (err) {
@@ -777,6 +796,18 @@ app.post('/api/reviews/suggest-topics', async (c) => {
       baseUrl: cfg.openaiBaseUrl,
       model: cfg.openaiModel,
     });
+    if (res.usage) {
+      db.recordTokenUsage({
+        operation: 'review_suggest',
+        model: res.usage.model,
+        targetDate: getTodayLocalDate(),
+        promptTokens: res.usage.promptTokens,
+        completionTokens: res.usage.completionTokens,
+        totalTokens: res.usage.totalTokens,
+        durationMs: res.usage.durationMs,
+        success: res.usedLlm,
+      });
+    }
     return c.json({ ...res, itemCount: items.length });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -812,11 +843,23 @@ app.post('/api/reviews/:weekKey/steps/:weekday/assist', async (c) => {
       .filter((i) => i.status !== 'ignored' && !excludeSet.has(i.project));
 
     const cfg = getRuntimeConfig(db);
-    const { draft, usedLlm } = await generateStepDraft(review, weekday, items, {
+    const { draft, usedLlm, usage } = await generateStepDraft(review, weekday, items, {
       apiKey: cfg.openaiApiKey,
       baseUrl: cfg.openaiBaseUrl,
       model: cfg.openaiModel,
     });
+    if (usage) {
+      db.recordTokenUsage({
+        operation: 'review_draft',
+        model: usage.model,
+        targetDate: getTodayLocalDate(),
+        promptTokens: usage.promptTokens,
+        completionTokens: usage.completionTokens,
+        totalTokens: usage.totalTokens,
+        durationMs: usage.durationMs,
+        success: usedLlm,
+      });
+    }
 
     const updated = db.upsertWeeklyReviewStep(weekKey, weekday, { aiDraft: draft });
     return c.json({ draft, usedLlm, review: updated });

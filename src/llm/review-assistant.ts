@@ -1,7 +1,7 @@
 import OpenAI from 'openai';
 import { z } from 'zod';
 import type { TimelineItem } from '../db/sqlite.js';
-import type { SummarizerConfig } from './summarizer.js';
+import { extractTokenUsage, type LlmTokenUsage, type SummarizerConfig } from './summarizer.js';
 import {
   PRESET_REVIEW_TOPICS,
   WEEKLY_STEP_DEFS,
@@ -95,7 +95,7 @@ function fallbackSuggestTopics(items: TimelineItem[]): SuggestedTopic[] {
 export async function suggestWeeklyTopics(
   items: TimelineItem[],
   llmConfig: SummarizerConfig,
-): Promise<{ topics: SuggestedTopic[]; usedLlm: boolean }> {
+): Promise<{ topics: SuggestedTopic[]; usedLlm: boolean; usage?: LlmTokenUsage }> {
   if (!llmConfig.apiKey || items.length === 0) {
     return { topics: fallbackSuggestTopics(items), usedLlm: false };
   }
@@ -122,6 +122,7 @@ export async function suggestWeeklyTopics(
     '3. 严格输出 JSON：{ "topics": [ { "title": "不超过32字的切口标题", "angle": "技术向|业务向|复盘向", "reason": "1句推荐理由", "relatedProjects": ["项目名"] } ] }。',
   ].join('\n');
 
+  const startedAt = Date.now();
   try {
     const completion = await client.chat.completions.create({
       model: llmConfig.model,
@@ -135,10 +136,11 @@ export async function suggestWeeklyTopics(
         },
       ],
     });
+    const usage = extractTokenUsage(completion.usage, completion.model || llmConfig.model, startedAt);
     const raw = completion.choices[0]?.message?.content ?? '';
     const parsed = SuggestTopicsSchema.safeParse(JSON.parse(raw));
     if (!parsed.success) {
-      return { topics: fallbackSuggestTopics(items), usedLlm: false };
+      return { topics: fallbackSuggestTopics(items), usedLlm: false, usage };
     }
 
     const topics: SuggestedTopic[] = parsed.data.topics.slice(0, 3).map((t) => {
@@ -157,7 +159,7 @@ export async function suggestWeeklyTopics(
       };
     });
 
-    return { topics, usedLlm: true };
+    return { topics, usedLlm: true, usage };
   } catch (err) {
     console.warn('[review-assistant] 选题推荐调用 LLM 失败，已降级到本地规则:', err);
     return { topics: fallbackSuggestTopics(items), usedLlm: false };
@@ -234,7 +236,7 @@ export async function generateStepDraft(
   weekday: number,
   items: TimelineItem[],
   llmConfig: SummarizerConfig,
-): Promise<{ draft: string; usedLlm: boolean }> {
+): Promise<{ draft: string; usedLlm: boolean; usage?: LlmTokenUsage }> {
   const stepDef = WEEKLY_STEP_DEFS.find((d) => d.weekday === weekday);
   if (!stepDef) {
     return { draft: '', usedLlm: false };
@@ -292,6 +294,7 @@ export async function generateStepDraft(
     .filter(Boolean)
     .join('\n\n');
 
+  const startedAt = Date.now();
   try {
     const completion = await client.chat.completions.create({
       model: llmConfig.model,
@@ -301,11 +304,12 @@ export async function generateStepDraft(
         { role: 'user', content: userPrompt },
       ],
     });
+    const usage = extractTokenUsage(completion.usage, completion.model || llmConfig.model, startedAt);
     const text = completion.choices[0]?.message?.content?.trim();
     if (!text) {
-      return { draft: fallbackStepDraft(review, weekday, items), usedLlm: false };
+      return { draft: fallbackStepDraft(review, weekday, items), usedLlm: false, usage };
     }
-    return { draft: text, usedLlm: true };
+    return { draft: text, usedLlm: true, usage };
   } catch (err) {
     console.warn('[review-assistant] 单步助推调用 LLM 失败，已降级到本地模板:', err);
     return { draft: fallbackStepDraft(review, weekday, items), usedLlm: false };

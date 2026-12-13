@@ -22,6 +22,7 @@ export interface RawAppSettings {
   openaiApiKey: string;
   openaiBaseUrl: string;
   openaiModel: string;
+  analyzeConcurrency: number;
   feishuWebhookUrl: string;
   feishuWebhookSecret: string;
   feishuAppId: string;
@@ -57,6 +58,7 @@ export const envDefaultSettings: RawAppSettings = {
   openaiApiKey: process.env.OPENAI_API_KEY ?? '',
   openaiBaseUrl: process.env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1',
   openaiModel: process.env.OPENAI_MODEL ?? 'gpt-4o-mini',
+  analyzeConcurrency: Number(process.env.ANALYZE_CONCURRENCY ?? 2),
 
   feishuWebhookUrl: process.env.FEISHU_WEBHOOK_URL ?? '',
   feishuWebhookSecret: process.env.FEISHU_WEBHOOK_SECRET ?? '',
