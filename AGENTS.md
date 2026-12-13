@@ -40,6 +40,9 @@ pnpm run typecheck        # 等价于 npm run typecheck (tsc --noEmit)
 # 2. 生产构建检查（确保 dist/server.js 可正常编译产出）
 pnpm run build            # rm -rf dist && tsc -p tsconfig.build.json
 
+# 3. 核心逻辑单元测试（GitHub Actions CI 自动执行）
+pnpm test                 # tsx --test test/*.test.ts
+
 # 3. 前端修改时，校验所有变更的浏览器端 JS 语法
 node --check public/app.js
 node --check public/components/<ModifiedComponent>.js
