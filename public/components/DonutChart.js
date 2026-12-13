@@ -36,7 +36,7 @@ export function DonutChart({
   allocatedMinutes,
   hoveredKey,
   onHoverKey,
-  size = 156,
+  size = 188,
 }) {
   const [internalHover, setInternalHover] = useState(null);
   const activeKey = hoveredKey !== undefined ? hoveredKey : internalHover;
@@ -73,9 +73,12 @@ export function DonutChart({
     : formatMinutesShort(activeMinutes);
   const centerSecondary = hoveredSlice
     ? hoveredSlice.label
+    : '净活跃工时';
+  const centerSub = hoveredSlice
+    ? `${formatMinutesShort(hoveredSlice.minutes)} · ${hoveredSlice.itemCount} 条`
     : allocatedMinutes > activeMinutes
-      ? `净工时 · 累计 ${formatMinutesShort(allocatedMinutes)}`
-      : '净活跃工时';
+      ? `累计 ${formatMinutesShort(allocatedMinutes)}`
+      : '';
 
   return html`
     <div class="donut-wrap" style="width:${size}px; height:${size}px;">
@@ -125,6 +128,7 @@ export function DonutChart({
         <div class="donut-center-label" title=${centerSecondary}>
           ${total > 0 ? centerSecondary : '暂无记录'}
         </div>
+        ${total > 0 && centerSub && html`<div class="donut-center-sub">${centerSub}</div>`}
       </div>
     </div>
   `;

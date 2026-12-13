@@ -170,7 +170,7 @@ export function TimeAllocationPanel({
             allocatedMinutes=${data?.allocatedMinutes ?? 0}
             hoveredKey=${hoveredKey}
             onHoverKey=${setHoveredKey}
-            size=${152}
+            size=${188}
           />
         </div>
 
