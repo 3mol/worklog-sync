@@ -6,6 +6,7 @@ import { HistoryReportsView } from './components/HistoryReportsView.js';
 import { SettingsView } from './components/SettingsView.js';
 import { ItemInspectorModal } from './components/ItemInspectorModal.js';
 import { RangeActionModal } from './components/RangeActionModal.js';
+import { UnifiedDateBar, getWeekDatesFor } from './components/UnifiedDateBar.js';
 import { getWeekday } from './utils/format.js';
 import {
   IconAnalyze,
@@ -49,6 +50,7 @@ function App() {
 
   const [dates, setDates] = useState([]);
   const [selectedDate, setSelectedDate] = useState('');
+  const [dateMode, setDateMode] = useState('day'); // 'day' | 'week' | 'all'
   const [selectedDateRawCount, setSelectedDateRawCount] = useState(0);
   const [keyword, setKeyword] = useState('');
 
@@ -173,8 +175,18 @@ function App() {
     }
   }
 
-  async function refreshData(targetTab = activeTab, targetDate = selectedDate) {
-    const q = targetDate ? `?date=${encodeURIComponent(targetDate)}` : '';
+  async function refreshData(
+    targetTab = activeTab,
+    targetDate = selectedDate,
+    targetMode = dateMode,
+  ) {
+    let q = '';
+    if (targetMode === 'week' && targetDate) {
+      const wk = getWeekDatesFor(targetDate);
+      q = `?startDate=${encodeURIComponent(wk[0])}&endDate=${encodeURIComponent(wk[6])}`;
+    } else if (targetMode === 'day' && targetDate) {
+      q = `?date=${encodeURIComponent(targetDate)}`;
+    }
     if (targetTab === 'gantt') {
       const res = await fetch(`/api/timeline${q}`);
       const data = await res.json();
@@ -270,8 +282,8 @@ function App() {
   }, []);
 
   useEffect(() => {
-    refreshData(activeTab, selectedDate);
-  }, [activeTab, selectedDate]);
+    refreshData(activeTab, selectedDate, dateMode);
+  }, [activeTab, selectedDate, dateMode]);
 
   useEffect(() => {
     const strip = dateStripRef.current;
@@ -605,11 +617,22 @@ function App() {
       `}
 
       <main class="main-page">
+        ${(activeTab === 'gantt' || activeTab === 'raw') &&
+        html`<${UnifiedDateBar}
+          dates=${dates}
+          selectedDate=${selectedDate}
+          dateMode=${dateMode}
+          onSelectDate=${(d) => setSelectedDate(d)}
+          onDateModeChange=${(m) => setDateMode(m)}
+        />`}
+
         ${activeTab === 'gantt' &&
         html`<${GanttView}
           items=${filteredTimeline}
           rawCount=${selectedDateRawCount}
           selectedDate=${selectedDate}
+          dateMode=${dateMode}
+          weekRangeLabel=${selectedDate ? (() => { const wk = getWeekDatesFor(selectedDate); return `${wk[0].slice(5)} ~ ${wk[6].slice(5)}`; })() : ''}
           twoLine=${ganttTwoLine}
           onToggleTwoLine=${() => setGanttTwoLine((v) => !v)}
           showLegend=${showLegend}
@@ -617,7 +640,7 @@ function App() {
           showAllocation=${showAllocation}
           onToggleAllocation=${toggleAllocation}
           allocRefreshToken=${allocRefreshToken}
-          onSelectDate=${setSelectedDate}
+          onSelectDate=${(d) => { setSelectedDate(d); setDateMode('day'); }}
           keyword=${keyword}
           onKeywordChange=${setKeyword}
           selectedId=${selectedGanttId}
@@ -658,49 +681,26 @@ function App() {
         />`}
       </main>
 
-      ${(activeTab === 'gantt' || activeTab === 'raw') &&
+      ${activeTab === 'gantt' &&
       html`
-        <footer class="bottom-dock">
-          <div class="date-strip" ref=${dateStripRef}>
-            <button
-              class="date-pill ${selectedDate === '' ? 'active' : ''}"
-              onClick=${() => setSelectedDate('')}
-            >
-              全部日期
+        <footer class="bottom-dock bottom-dock-actions-only">
+          <div class="bottom-actions">
+            <span class="view-meta">
+              已选 <strong style="color:var(--text);">${selectedCount}</strong> 项
+            </span>
+            <button class="btn" onClick=${notifyBot}>
+              <${IconSend} />
+              飞书提醒
             </button>
-            ${dates.map(
-              (d) => html`
-                <button
-                  key=${d}
-                  class="date-pill ${selectedDate === d ? 'active' : ''}"
-                  onClick=${() => setSelectedDate(d)}
-                >
-                  ${d.slice(5)} ${getWeekday(d)}
-                </button>
-              `,
-            )}
+            <button
+              class="btn success"
+              disabled=${selectedCount === 0}
+              onClick=${reportSelected}
+            >
+              <${IconUpload} />
+              上报多维表
+            </button>
           </div>
-
-          ${activeTab === 'gantt' &&
-          html`
-            <div class="bottom-actions">
-              <span class="view-meta">
-                已选 <strong style="color:var(--text);">${selectedCount}</strong> 项
-              </span>
-              <button class="btn" onClick=${notifyBot}>
-                <${IconSend} />
-                飞书提醒
-              </button>
-              <button
-                class="btn success"
-                disabled=${selectedCount === 0}
-                onClick=${reportSelected}
-              >
-                <${IconUpload} />
-                上报多维表
-              </button>
-            </div>
-          `}
         </footer>
       `}
 

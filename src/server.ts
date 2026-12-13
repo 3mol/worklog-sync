@@ -99,6 +99,12 @@ app.put('/api/config', async (c) => {
 });
 
 app.get('/api/timeline', (c) => {
+  const startDate = c.req.query('startDate') || undefined;
+  const endDate = c.req.query('endDate') || undefined;
+  if (startDate && endDate) {
+    const items = db.listTimelineItemsByDateRange(startDate, endDate);
+    return c.json({ items });
+  }
   const date = c.req.query('date') || undefined;
   const items = db.listTimelineItems(date);
   return c.json({
@@ -108,6 +114,12 @@ app.get('/api/timeline', (c) => {
 });
 
 app.get('/api/raw', (c) => {
+  const startDate = c.req.query('startDate') || undefined;
+  const endDate = c.req.query('endDate') || undefined;
+  if (startDate && endDate) {
+    const items = db.listRawActivitiesByDateRange(startDate, endDate).reverse();
+    return c.json({ items });
+  }
   const date = c.req.query('date') || undefined;
   const items = db.listRawActivities(date);
   return c.json({ items });
