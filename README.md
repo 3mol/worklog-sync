@@ -34,3 +34,18 @@ npm run scan -- --hours=168
 
 - `GIT_SCAN_DIRS`：逗号分隔的代码目录（如 `~/IdeaProjects,~/orca/workspaces`），会自动递归发现其中的 Git 仓库（自动去重 Worktree）。
 - `GIT_AUTHORS`：逗号分隔的 Git 用户名或邮箱列表（如 `huyujing,3mol`），仅收集匹配用户的提交记录与 commit message。
+
+## 一键安装与开机/登录自启（systemd 用户服务）
+
+以普通用户身份运行（请勿使用 `sudo`），脚本会自动安装依赖、执行 TypeScript 构建（`dist/`），并注册 `~/.config/systemd/user/worklog-sync.service`，在普通用户登录后自动启动：
+
+```bash
+./install.sh
+```
+
+- 代码更新后重新运行 `./install.sh`（或 `./install.sh --skip-install`）会自动重新构建并重启服务。
+- 若希望退出登录后仍保持后台常驻，可加 `--linger` 参数或手动执行 `loginctl enable-linger $USER`。
+- 常用管理命令：
+  - 查看状态：`systemctl --user status worklog-sync`
+  - 查看日志：`journalctl --user -u worklog-sync -f`
+  - 卸载服务：`./install.sh --uninstall`（保留 `data/` 与 `.env`）
