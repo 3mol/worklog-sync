@@ -869,6 +869,9 @@ const MIME_TYPES: Record<string, string> = {
   '.mjs': 'application/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.png': 'image/png',
 };
 
 function serveLocalFile(filePath: string) {
@@ -905,6 +908,11 @@ app.get('/vendor/:file', (c) => {
 app.get('/', (c) => {
   const htmlPath = path.resolve(process.cwd(), 'public', 'index.html');
   return serveLocalFile(htmlPath) ?? c.notFound();
+});
+
+app.get('/favicon.ico', (c) => {
+  const svgPath = path.resolve(process.cwd(), 'public', 'favicon.svg');
+  return serveLocalFile(svgPath) ?? c.notFound();
 });
 
 app.get('/*', (c) => {
