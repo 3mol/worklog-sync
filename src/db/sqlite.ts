@@ -2,6 +2,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { RawAppSettings } from '../config.js';
+import {
+  WEEKLY_STEP_DEFS,
+  resolveAutoStepStatus,
+  type ReviewFinalOutputType,
+  type ReviewStatus,
+  type ReviewStepKey,
+  type ReviewStepStatus,
+  type ReviewTopicSource,
+  type WeeklyReview,
+  type WeeklyReviewStep,
+} from '../services/weekly-review.js';
 
 export type TimelineStatus = 'draft' | 'reported' | 'ignored';
 
@@ -187,6 +198,41 @@ export class WorklogDatabase {
         pushed INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS weekly_reviews (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        week_key TEXT NOT NULL UNIQUE,
+        week_start TEXT NOT NULL,
+        week_end TEXT NOT NULL,
+        topic_title TEXT NOT NULL DEFAULT '',
+        topic_source TEXT NOT NULL DEFAULT 'custom',
+        related_projects TEXT,
+        related_item_ids TEXT,
+        final_output_type TEXT NOT NULL DEFAULT 'note_300',
+        final_output_markdown TEXT NOT NULL DEFAULT '',
+        next_week_topic_seed TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'active',
+        archived_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_weekly_reviews_week_start ON weekly_reviews(week_start DESC);
+
+      CREATE TABLE IF NOT EXISTS weekly_review_steps (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        review_id INTEGER NOT NULL,
+        weekday INTEGER NOT NULL,
+        step_key TEXT NOT NULL,
+        content TEXT NOT NULL DEFAULT '',
+        ai_draft TEXT NOT NULL DEFAULT '',
+        duration_seconds INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'pending',
+        completed_at INTEGER,
+        updated_at INTEGER NOT NULL,
+        UNIQUE(review_id, weekday),
+        FOREIGN KEY (review_id) REFERENCES weekly_reviews(id) ON DELETE CASCADE
+      );
     `);
 
     // Safe migrations for existing databases
@@ -354,6 +400,14 @@ export class WorklogDatabase {
       : 'SELECT * FROM timeline_items ORDER BY date DESC, start_time DESC, id DESC LIMIT 1000';
     const stmt = this.db.prepare(sql);
     const rows = (date ? stmt.all(date) : stmt.all()) as unknown as TimelineRow[];
+    return rows.map(mapRow);
+  }
+
+  listTimelineItemsByDateRange(startDate: string, endDate: string): TimelineItem[] {
+    const stmt = this.db.prepare(
+      'SELECT * FROM timeline_items WHERE date >= ? AND date <= ? ORDER BY date ASC, start_time ASC, id ASC',
+    );
+    const rows = stmt.all(startDate, endDate) as unknown as TimelineRow[];
     return rows.map(mapRow);
   }
 
@@ -665,5 +719,364 @@ export class WorklogDatabase {
       )
       .all() as Array<{ date: string }>;
     return rows.map((r) => r.date);
+  }
+
+  private parseJsonStringArray(raw: string | null | undefined): string[] {
+    if (!raw) return [];
+    try {
+      const arr = JSON.parse(raw);
+      return Array.isArray(arr)
+        ? arr.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private parseJsonNumberArray(raw: string | null | undefined): number[] {
+    if (!raw) return [];
+    try {
+      const arr = JSON.parse(raw);
+      return Array.isArray(arr)
+        ? arr.filter((x): x is number => typeof x === 'number' && Number.isInteger(x))
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private listWeeklyReviewSteps(reviewId: number): WeeklyReviewStep[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, review_id, weekday, step_key, content, ai_draft, duration_seconds, status, completed_at, updated_at
+         FROM weekly_review_steps
+         WHERE review_id = ?
+         ORDER BY weekday ASC`,
+      )
+      .all(reviewId) as Array<{
+      id: number;
+      review_id: number;
+      weekday: number;
+      step_key: string;
+      content: string;
+      ai_draft: string;
+      duration_seconds: number;
+      status: string;
+      completed_at: number | null;
+      updated_at: number;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      reviewId: r.review_id,
+      weekday: r.weekday,
+      stepKey: r.step_key as ReviewStepKey,
+      content: r.content,
+      aiDraft: r.ai_draft,
+      durationSeconds: r.duration_seconds,
+      status: r.status as ReviewStepStatus,
+      completedAt: r.completed_at,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  private mapWeeklyReviewRow(row: {
+    id: number;
+    week_key: string;
+    week_start: string;
+    week_end: string;
+    topic_title: string;
+    topic_source: string;
+    related_projects: string | null;
+    related_item_ids: string | null;
+    final_output_type: string;
+    final_output_markdown: string;
+    next_week_topic_seed: string;
+    status: string;
+    archived_at: number | null;
+    created_at: number;
+    updated_at: number;
+  }): WeeklyReview {
+    return {
+      id: row.id,
+      weekKey: row.week_key,
+      weekStart: row.week_start,
+      weekEnd: row.week_end,
+      topicTitle: row.topic_title,
+      topicSource: row.topic_source as ReviewTopicSource,
+      relatedProjects: this.parseJsonStringArray(row.related_projects),
+      relatedItemIds: this.parseJsonNumberArray(row.related_item_ids),
+      finalOutputType: (row.final_output_type === 'pitch_1min'
+        ? 'pitch_1min'
+        : 'note_300') as ReviewFinalOutputType,
+      finalOutputMarkdown: row.final_output_markdown,
+      nextWeekTopicSeed: row.next_week_topic_seed,
+      status: (row.status === 'archived' ? 'archived' : 'active') as ReviewStatus,
+      archivedAt: row.archived_at,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      steps: this.listWeeklyReviewSteps(row.id),
+    };
+  }
+
+  getWeeklyReview(weekKey: string): WeeklyReview | null {
+    const row = this.db
+      .prepare('SELECT * FROM weekly_reviews WHERE week_key = ?')
+      .get(weekKey) as Parameters<WorklogDatabase['mapWeeklyReviewRow']>[0] | undefined;
+    if (!row) return null;
+    return this.mapWeeklyReviewRow(row);
+  }
+
+  listWeeklyReviews(opts?: { status?: ReviewStatus; q?: string }): WeeklyReview[] {
+    const where: string[] = [];
+    const params: Array<string> = [];
+    if (opts?.status) {
+      where.push('status = ?');
+      params.push(opts.status);
+    }
+    if (opts?.q && opts.q.trim()) {
+      const like = `%${opts.q.trim()}%`;
+      where.push('(topic_title LIKE ? OR final_output_markdown LIKE ? OR next_week_topic_seed LIKE ?)');
+      params.push(like, like, like);
+    }
+    const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+    const rows = this.db
+      .prepare(`SELECT * FROM weekly_reviews ${whereSql} ORDER BY week_start DESC LIMIT 104`)
+      .all(...params) as Array<Parameters<WorklogDatabase['mapWeeklyReviewRow']>[0]>;
+    return rows.map((r) => this.mapWeeklyReviewRow(r));
+  }
+
+  createWeeklyReview(input: {
+    weekKey: string;
+    weekStart: string;
+    weekEnd: string;
+    topicTitle: string;
+    topicSource?: ReviewTopicSource;
+    relatedProjects?: string[];
+    relatedItemIds?: number[];
+    finalOutputType?: ReviewFinalOutputType;
+  }): WeeklyReview {
+    const existing = this.getWeeklyReview(input.weekKey);
+    if (existing) {
+      return this.updateWeeklyReview(input.weekKey, {
+        topicTitle: input.topicTitle,
+        topicSource: input.topicSource,
+        relatedProjects: input.relatedProjects,
+        relatedItemIds: input.relatedItemIds,
+        finalOutputType: input.finalOutputType,
+      })!;
+    }
+
+    const now = Date.now();
+    const res = this.db
+      .prepare(
+        `INSERT INTO weekly_reviews (
+          week_key, week_start, week_end, topic_title, topic_source,
+          related_projects, related_item_ids, final_output_type,
+          final_output_markdown, next_week_topic_seed, status, archived_at,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', '', 'active', NULL, ?, ?)`,
+      )
+      .run(
+        input.weekKey,
+        input.weekStart,
+        input.weekEnd,
+        input.topicTitle.trim(),
+        input.topicSource ?? 'custom',
+        JSON.stringify(input.relatedProjects ?? []),
+        JSON.stringify(input.relatedItemIds ?? []),
+        input.finalOutputType ?? 'note_300',
+        now,
+        now,
+      );
+
+    const reviewId = Number(res.lastInsertRowid);
+    const stepStmt = this.db.prepare(
+      `INSERT OR IGNORE INTO weekly_review_steps (
+        review_id, weekday, step_key, content, ai_draft, duration_seconds, status, completed_at, updated_at
+      ) VALUES (?, ?, ?, '', '', 0, 'pending', NULL, ?)`,
+    );
+    for (const def of WEEKLY_STEP_DEFS) {
+      stepStmt.run(reviewId, def.weekday, def.stepKey, now);
+    }
+
+    return this.getWeeklyReview(input.weekKey)!;
+  }
+
+  updateWeeklyReview(
+    weekKey: string,
+    patch: {
+      topicTitle?: string;
+      topicSource?: ReviewTopicSource;
+      relatedProjects?: string[];
+      relatedItemIds?: number[];
+      finalOutputType?: ReviewFinalOutputType;
+      finalOutputMarkdown?: string;
+      nextWeekTopicSeed?: string;
+      status?: ReviewStatus;
+    },
+  ): WeeklyReview | null {
+    const existing = this.getWeeklyReview(weekKey);
+    if (!existing) return null;
+
+    const now = Date.now();
+    const nextStatus = patch.status ?? existing.status;
+    const archivedAt =
+      nextStatus === 'archived' ? (existing.archivedAt ?? now) : null;
+
+    this.db
+      .prepare(
+        `UPDATE weekly_reviews SET
+          topic_title = ?,
+          topic_source = ?,
+          related_projects = ?,
+          related_item_ids = ?,
+          final_output_type = ?,
+          final_output_markdown = ?,
+          next_week_topic_seed = ?,
+          status = ?,
+          archived_at = ?,
+          updated_at = ?
+        WHERE week_key = ?`,
+      )
+      .run(
+        patch.topicTitle !== undefined ? patch.topicTitle.trim() : existing.topicTitle,
+        patch.topicSource ?? existing.topicSource,
+        JSON.stringify(patch.relatedProjects ?? existing.relatedProjects),
+        JSON.stringify(patch.relatedItemIds ?? existing.relatedItemIds),
+        patch.finalOutputType ?? existing.finalOutputType,
+        patch.finalOutputMarkdown ?? existing.finalOutputMarkdown,
+        patch.nextWeekTopicSeed ?? existing.nextWeekTopicSeed,
+        nextStatus,
+        archivedAt,
+        now,
+        weekKey,
+      );
+
+    return this.getWeeklyReview(weekKey);
+  }
+
+  upsertWeeklyReviewStep(
+    weekKey: string,
+    weekday: number,
+    patch: {
+      content?: string;
+      aiDraft?: string;
+      durationSeconds?: number;
+      status?: ReviewStepStatus;
+    },
+  ): WeeklyReview | null {
+    const review = this.getWeeklyReview(weekKey);
+    if (!review) return null;
+    const def = WEEKLY_STEP_DEFS.find((d) => d.weekday === weekday);
+    if (!def) return null;
+
+    const existingStep = review.steps.find((s) => s.weekday === weekday);
+    const now = Date.now();
+    const nextContent = patch.content !== undefined ? patch.content : (existingStep?.content ?? '');
+    const nextAiDraft = patch.aiDraft !== undefined ? patch.aiDraft : (existingStep?.aiDraft ?? '');
+    const nextDuration =
+      patch.durationSeconds !== undefined
+        ? Math.max(0, Math.round(patch.durationSeconds))
+        : (existingStep?.durationSeconds ?? 0);
+    const nextStatus = resolveAutoStepStatus(
+      existingStep?.status ?? 'pending',
+      nextContent,
+      nextDuration,
+      patch.status,
+    );
+    const completedAt =
+      nextStatus === 'completed' || nextStatus === 'min_done'
+        ? (existingStep?.completedAt ?? now)
+        : null;
+
+    this.db
+      .prepare(
+        `INSERT INTO weekly_review_steps (
+          review_id, weekday, step_key, content, ai_draft, duration_seconds, status, completed_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(review_id, weekday) DO UPDATE SET
+          content = excluded.content,
+          ai_draft = excluded.ai_draft,
+          duration_seconds = excluded.duration_seconds,
+          status = excluded.status,
+          completed_at = excluded.completed_at,
+          updated_at = excluded.updated_at`,
+      )
+      .run(
+        review.id,
+        weekday,
+        def.stepKey,
+        nextContent,
+        nextAiDraft,
+        nextDuration,
+        nextStatus,
+        completedAt,
+        now,
+      );
+
+    // Sync Thursday step content into final_output_markdown when final output is still empty or synced
+    if (weekday === 4 && patch.content !== undefined) {
+      this.db
+        .prepare('UPDATE weekly_reviews SET final_output_markdown = ?, updated_at = ? WHERE id = ?')
+        .run(nextContent, now, review.id);
+    } else {
+      this.db
+        .prepare('UPDATE weekly_reviews SET updated_at = ? WHERE id = ?')
+        .run(now, review.id);
+    }
+
+    return this.getWeeklyReview(weekKey);
+  }
+
+  archiveWeeklyReview(
+    weekKey: string,
+    input: {
+      finalOutputMarkdown?: string;
+      nextWeekTopicSeed?: string;
+      fridayNote?: string;
+    },
+  ): WeeklyReview | null {
+    const review = this.getWeeklyReview(weekKey);
+    if (!review) return null;
+
+    const now = Date.now();
+    const thuContent = review.steps.find((s) => s.weekday === 4)?.content ?? '';
+    const finalMd =
+      input.finalOutputMarkdown !== undefined
+        ? input.finalOutputMarkdown
+        : review.finalOutputMarkdown || thuContent;
+    const nextSeed =
+      input.nextWeekTopicSeed !== undefined
+        ? input.nextWeekTopicSeed
+        : review.nextWeekTopicSeed;
+
+    this.db
+      .prepare(
+        `UPDATE weekly_reviews
+         SET final_output_markdown = ?, next_week_topic_seed = ?, status = 'archived', archived_at = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(finalMd, nextSeed, now, now, review.id);
+
+    const friStep = review.steps.find((s) => s.weekday === 5);
+    const friContent = input.fridayNote !== undefined ? input.fridayNote : (friStep?.content ?? '');
+    this.upsertWeeklyReviewStep(weekKey, 5, {
+      content: friContent,
+      status: 'completed',
+    });
+
+    return this.getWeeklyReview(weekKey);
+  }
+
+  getPreviousWeekSeed(currentWeekStart: string): string {
+    const row = this.db
+      .prepare(
+        `SELECT next_week_topic_seed FROM weekly_reviews
+         WHERE week_start < ? AND next_week_topic_seed != ''
+         ORDER BY week_start DESC LIMIT 1`,
+      )
+      .get(currentWeekStart) as { next_week_topic_seed: string } | undefined;
+    return row?.next_week_topic_seed?.trim() ?? '';
   }
 }

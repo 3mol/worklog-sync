@@ -7,7 +7,8 @@ import {
   getWeekday,
   timeToMinutes,
 } from '../utils/format.js';
-import { IconCheck, IconPalette, IconSearch } from '../utils/icons.js';
+import { IconCheck, IconPalette, IconPieChart, IconSearch } from '../utils/icons.js';
+import { TimeAllocationPanel } from './TimeAllocationPanel.js';
 
 function DayGanttCard({
   date,
@@ -214,6 +215,10 @@ export function GanttView({
   onToggleTwoLine,
   showLegend,
   onToggleLegend,
+  showAllocation,
+  onToggleAllocation,
+  allocRefreshToken,
+  onSelectDate,
   keyword,
   onKeywordChange,
   selectedId,
@@ -317,6 +322,13 @@ export function GanttView({
             </button>
           </div>
           <button
+            class="btn ${showAllocation ? 'active-toggle' : ''}"
+            onClick=${onToggleAllocation}
+          >
+            <${IconPieChart} />
+            占比图
+          </button>
+          <button
             class="btn ${showLegend ? 'active-toggle' : ''}"
             onClick=${onToggleLegend}
           >
@@ -351,6 +363,17 @@ export function GanttView({
             <span>已上报</span>
           </span>
         </div>
+      `}
+
+      ${showAllocation &&
+      html`
+        <${TimeAllocationPanel}
+          selectedDate=${selectedDate}
+          excludeProjects=${excludeProjects}
+          refreshToken=${allocRefreshToken}
+          onSelectDate=${onSelectDate}
+          onFilterKeyword=${onKeywordChange}
+        />
       `}
 
       ${body}

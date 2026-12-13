@@ -1738,3 +1738,316 @@ button.btn.sm {
 .toast.err {
   border-left-color: var(--red);
 }
+
+/* Homepage Time Allocation Donut Chart Panel */
+.alloc-panel {
+  flex-shrink: 0;
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.alloc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.alloc-head-left,
+.alloc-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.alloc-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.alloc-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.alloc-range-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  padding: 0 6px;
+  min-width: 96px;
+  text-align: center;
+}
+
+.icon-btn-sm {
+  height: 26px;
+  min-width: 26px;
+  padding: 0 6px;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.btn-xs {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.alloc-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.alloc-check input {
+  accent-color: var(--accent);
+}
+
+.alloc-body {
+  display: grid;
+  grid-template-columns: 164px minmax(240px, 1fr) auto;
+  gap: 16px;
+  align-items: center;
+}
+
+.alloc-body.loading {
+  opacity: 0.6;
+}
+
+.alloc-chart-col {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.donut-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.donut-svg {
+  display: block;
+}
+
+.donut-seg {
+  cursor: pointer;
+  transition: stroke-width 0.16s ease, opacity 0.16s ease;
+}
+
+.donut-seg.dimmed {
+  opacity: 0.35;
+}
+
+.donut-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  padding: 0 24px;
+  text-align: center;
+}
+
+.donut-center-value {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text-strong);
+  font-family: var(--font-mono);
+  line-height: 1.15;
+}
+
+.donut-center-label {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.alloc-list-col {
+  min-width: 0;
+}
+
+.alloc-empty {
+  color: var(--text-dim);
+  font-size: 12px;
+  padding: 12px 4px;
+}
+
+.alloc-slice-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 6px 14px;
+}
+
+.alloc-slice-row {
+  display: grid;
+  grid-template-columns: 8px minmax(64px, 1fr) 64px 52px 36px;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.alloc-slice-row:hover,
+.alloc-slice-row.active {
+  background: var(--surface-2);
+  border-color: var(--border);
+}
+
+.alloc-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.alloc-slice-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.alloc-bar-track {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.alloc-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+}
+
+.alloc-slice-time {
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  text-align: right;
+  font-size: 11px;
+}
+
+.alloc-slice-pct {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--text-strong);
+  text-align: right;
+  font-size: 11px;
+}
+
+.alloc-week-col {
+  border-left: 1px solid var(--border);
+  padding-left: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 240px;
+}
+
+.alloc-week-title {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.alloc-week-bars {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+  align-items: end;
+}
+
+.alloc-day-bar-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 2px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+  color: var(--text-secondary);
+}
+
+.alloc-day-bar-btn:hover,
+.alloc-day-bar-btn.selected {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+  color: var(--text-strong);
+}
+
+.alloc-day-val {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  min-height: 14px;
+  color: var(--text-secondary);
+}
+
+.alloc-day-track {
+  width: 14px;
+  height: 68px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+}
+
+.alloc-day-fill {
+  width: 100%;
+  background: var(--accent);
+  border-radius: 4px 4px 0 0;
+  transition: height 0.2s ease;
+}
+
+.alloc-day-fill.empty {
+  background: var(--border);
+}
+
+.alloc-day-label {
+  font-size: 11px;
+}
+
+@media (max-width: 960px) {
+  .alloc-body {
+    grid-template-columns: 1fr;
+  }
+  .alloc-week-col {
+    border-left: none;
+    border-top: 1px solid var(--border);
+    padding-left: 0;
+    padding-top: 10px;
+  }
+}
