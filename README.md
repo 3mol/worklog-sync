@@ -49,6 +49,7 @@ pnpm run dev         # 监听变更并启动服务（tsx watch）
 pnpm run build       # 编译 TypeScript 产物至 dist/
 pnpm run start:prod  # 直接运行编译产物（node dist/server.js）
 pnpm run typecheck   # 执行 tsc --noEmit 类型检查
+pnpm test            # 运行核心逻辑单元测试（node:test）
 pnpm run scan -- --hours=168  # 命令行单次扫描近 7 天记录
 ```
 
