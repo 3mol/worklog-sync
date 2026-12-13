@@ -203,7 +203,22 @@ export class WorklogDatabase {
     this.init();
   }
 
+  close(): void {
+    try {
+      this.db.close();
+    } catch {
+      // Ignore close errors on shutdown
+    }
+  }
+
   private init(): void {
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA busy_timeout = 5000;
+      PRAGMA foreign_keys = ON;
+    `);
+
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS kv_state (
         key TEXT PRIMARY KEY,

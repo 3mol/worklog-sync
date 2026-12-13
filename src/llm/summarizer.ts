@@ -19,10 +19,24 @@ const TimelineOutputSchema = z.object({
   ),
 });
 
+export const DEFAULT_LLM_TIMEOUT_MS = 90_000;
+export const DEFAULT_LLM_MAX_RETRIES = 2;
+
 export interface SummarizerConfig {
   apiKey: string;
   baseUrl: string;
   model: string;
+  timeoutMs?: number;
+  maxRetries?: number;
+}
+
+export function createOpenAIClient(llmConfig: SummarizerConfig): OpenAI {
+  return new OpenAI({
+    apiKey: llmConfig.apiKey,
+    baseURL: llmConfig.baseUrl,
+    timeout: llmConfig.timeoutMs ?? DEFAULT_LLM_TIMEOUT_MS,
+    maxRetries: llmConfig.maxRetries ?? DEFAULT_LLM_MAX_RETRIES,
+  });
 }
 
 export interface LlmTokenUsage {
@@ -94,10 +108,7 @@ export async function summarizeBlocks(
     return { items: fallbackSummarize(blocks), usedLlm: false };
   }
 
-  const client = new OpenAI({
-    apiKey: llmConfig.apiKey,
-    baseURL: llmConfig.baseUrl,
-  });
+  const client = createOpenAIClient(llmConfig);
 
   const payload = blocks.map((b, idx) => ({
     index: idx,
@@ -245,10 +256,7 @@ export async function generateDailyReport(
     return fallbackDailyReport(date, items, windowLabel);
   }
 
-  const client = new OpenAI({
-    apiKey: llmConfig.apiKey,
-    baseURL: llmConfig.baseUrl,
-  });
+  const client = createOpenAIClient(llmConfig);
 
   const nodes = items.map((i) => ({
     date: i.date,
@@ -271,30 +279,35 @@ export async function generateDailyReport(
   ].join('\n');
 
   const startedAt = Date.now();
-  const completion = await client.chat.completions.create({
-    model: llmConfig.model,
-    temperature: 0.3,
-    messages: [
-      { role: 'system', content: systemPrompt },
-      {
-        role: 'user',
-        content: `日报日期：${date}${windowLabel ? `（滚动统计窗口：${windowLabel}）` : ''}\n工作时间线节点：\n${JSON.stringify(nodes, null, 2)}`,
-      },
-    ],
-  });
-  const usage = extractTokenUsage(completion.usage, completion.model || llmConfig.model, startedAt);
+  try {
+    const completion = await client.chat.completions.create({
+      model: llmConfig.model,
+      temperature: 0.3,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        {
+          role: 'user',
+          content: `日报日期：${date}${windowLabel ? `（滚动统计窗口：${windowLabel}）` : ''}\n工作时间线节点：\n${JSON.stringify(nodes, null, 2)}`,
+        },
+      ],
+    });
+    const usage = extractTokenUsage(completion.usage, completion.model || llmConfig.model, startedAt);
 
-  const content = completion.choices[0]?.message?.content?.trim();
-  if (!content) {
-    return { ...fallbackDailyReport(date, items, windowLabel), usage };
+    const content = completion.choices[0]?.message?.content?.trim();
+    if (!content) {
+      return { ...fallbackDailyReport(date, items, windowLabel), usage };
+    }
+
+    return {
+      date,
+      itemCount: items.length,
+      usedLlm: true,
+      windowLabel,
+      usage,
+      markdown: content,
+    };
+  } catch (err) {
+    console.warn('[llm] 日报生成调用失败，已回退到本地规则汇总:', err);
+    return fallbackDailyReport(date, items, windowLabel);
   }
-
-  return {
-    date,
-    itemCount: items.length,
-    usedLlm: true,
-    windowLabel,
-    usage,
-    markdown: content,
-  };
 }

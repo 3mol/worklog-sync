@@ -33,7 +33,7 @@ import {
 } from './integrations/feishu-bitable.js';
 import { sendFeishuBotReminder, sendFeishuReviewReminder } from './integrations/feishu-bot.js';
 import { generateStepDraft, suggestWeeklyTopics } from './llm/review-assistant.js';
-import { reloadCronScheduler, startCronScheduler } from './cron/scheduler.js';
+import { reloadCronScheduler, startCronScheduler, stopCronScheduler } from './cron/scheduler.js';
 import {
   computeTimeAllocation,
   getWeekDateBounds,
@@ -969,12 +969,41 @@ app.get('/*', (c) => {
 
 startCronScheduler(db);
 
-serve(
+const server = serve(
   {
     fetch: app.fetch,
+    hostname: config.host,
     port: config.port,
   },
   (info) => {
-    console.log(`[server] Worklog Sync Web UI 已启动: http://localhost:${info.port}`);
+    const displayHost = config.host === '0.0.0.0' ? 'localhost' : config.host;
+    console.log(
+      `[server] Worklog Sync Web UI 已启动: http://${displayHost}:${info.port} (监听 ${config.host})`,
+    );
   },
 );
+
+let shuttingDown = false;
+function gracefulShutdown(signal: string): void {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[server] 收到 ${signal}，正在停止定时任务并关闭服务...`);
+  stopCronScheduler();
+
+  const forceTimer = setTimeout(() => {
+    console.warn('[server] 优雅退出超时，强制关闭数据库连接并退出');
+    db.close();
+    process.exit(0);
+  }, 5000);
+  forceTimer.unref();
+
+  server.close(() => {
+    clearTimeout(forceTimer);
+    db.close();
+    console.log('[server] 服务已安全退出');
+    process.exit(0);
+  });
+}
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
