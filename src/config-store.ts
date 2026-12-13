@@ -31,9 +31,10 @@ const STRING_SETTING_KEYS = [
   'feishuBitableTableId',
   'cronSchedule',
   'dailyReportCron',
+  'reviewReminderCron',
 ] as const;
 
-const BOOLEAN_SETTING_KEYS = ['cronScanAnalyze', 'cronScanNotify'] as const;
+const BOOLEAN_SETTING_KEYS = ['cronScanAnalyze', 'cronScanNotify', 'reviewReminderEnabled'] as const;
 const ARRAY_SETTING_KEYS = ['gitScanDirs', 'gitAuthors'] as const;
 
 export class ConfigValidationError extends Error {
@@ -213,6 +214,8 @@ export function updateConfigFromPayload(db: WorklogDatabase, body: unknown) {
         val = validateCronExpr(val, '定时增量扫描');
       } else if (key === 'dailyReportCron') {
         val = validateCronExpr(val, '每日日报');
+      } else if (key === 'reviewReminderCron') {
+        val = validateCronExpr(val, '每周复盘寄生时间提醒');
       }
       nextOverrides[key] = val;
       settingsChanged = true;
@@ -275,7 +278,9 @@ export function updateConfigFromPayload(db: WorklogDatabase, body: unknown) {
     beforeRaw.cronSchedule !== afterRaw.cronSchedule ||
     beforeRaw.dailyReportCron !== afterRaw.dailyReportCron ||
     beforeRaw.cronScanAnalyze !== afterRaw.cronScanAnalyze ||
-    beforeRaw.cronScanNotify !== afterRaw.cronScanNotify;
+    beforeRaw.cronScanNotify !== afterRaw.cronScanNotify ||
+    beforeRaw.reviewReminderEnabled !== afterRaw.reviewReminderEnabled ||
+    beforeRaw.reviewReminderCron !== afterRaw.reviewReminderCron;
 
   return {
     cronChanged,
