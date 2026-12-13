@@ -181,6 +181,8 @@ export const IconCalendar = () => html`
   <${Svg}>
     <rect x="2.2" y="3.2" width="11.6" height="10.6" rx="1.5" />
     <path d="M5.2 1.8v2.6M10.8 1.8v2.6M2.2 6.5h11.6" />
+  <//>
+`;
 
 export const IconReview = () => html`
   <${Svg}>

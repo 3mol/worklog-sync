@@ -2075,6 +2075,159 @@ button.btn.sm {
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.unified-date-left,
+.unified-date-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  position: relative;
+}
+
+.week-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.week-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.date-pill.week-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.date-pill.empty-day {
+  opacity: 0.65;
+}
+
+.alloc-range-badge {
+  font-size: 12px;
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+
+.calendar-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 60;
+  width: 276px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.cal-month-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.cal-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 3px;
+}
+
+.cal-day {
+  position: relative;
+  height: 32px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+}
+
+.cal-day:hover {
+  background: var(--surface-2);
+  color: var(--text-strong);
+}
+
+.cal-day.out-month {
+  opacity: 0.35;
+}
+
+.cal-day.has-data {
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.cal-day.in-week {
+  background: var(--accent-soft);
+}
+
+.cal-day.selected {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: var(--accent);
+}
+
+.cal-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.cal-day.selected .cal-dot {
+  background: #ffffff;
+}
+
+.cal-foot {
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.bottom-dock-actions-only {
+  justify-content: flex-end;
+}
 
 /* Weekly Lightweight Review Workspace */
 .review-page {
@@ -2404,145 +2557,6 @@ button.btn.sm {
   flex-wrap: wrap;
 }
 
-.unified-date-left,
-.unified-date-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  position: relative;
-}
-
-.week-nav-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.week-pills {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-}
-
-.date-pill.week-active {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-  color: var(--accent-text);
-}
-
-.date-pill.empty-day {
-  opacity: 0.65;
-}
-
-.alloc-range-badge {
-  font-size: 12px;
-  font-family: var(--font-mono);
-  color: var(--text-secondary);
-  padding: 2px 8px;
-  border-radius: 6px;
-  background: var(--surface-2);
-}
-
-.calendar-popover {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: 60;
-  width: 276px;
-  padding: 12px;
-  border-radius: 10px;
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
-  box-shadow: var(--shadow-lg);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.cal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.cal-month-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-strong);
-}
-
-.cal-weekdays {
-  display: grid;
-  grid-template-columns: repeat(7, 1fr);
-  text-align: center;
-  font-size: 11px;
-  color: var(--text-dim);
-}
-
-.cal-grid {
-  display: grid;
-  grid-template-columns: repeat(7, 1fr);
-  gap: 3px;
-}
-
-.cal-day {
-  position: relative;
-  height: 32px;
-  border-radius: 6px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 12px;
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 1px;
-}
-
-.cal-day:hover {
-  background: var(--surface-2);
-  color: var(--text-strong);
-}
-
-.cal-day.out-month {
-  opacity: 0.35;
-}
-
-.cal-day.has-data {
-  color: var(--text-strong);
-  font-weight: 600;
-}
-
-.cal-day.in-week {
-  background: var(--accent-soft);
-}
-
-.cal-day.selected {
-  background: var(--accent);
-  color: #ffffff;
-  border-color: var(--accent);
-}
-
-.cal-dot {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-
-.cal-day.selected .cal-dot {
-  background: #ffffff;
-}
-
-.cal-foot {
-  padding-top: 6px;
-  border-top: 1px solid var(--border);
-
 .review-timer-readout {
   display: flex;
   align-items: baseline;
@@ -2740,9 +2754,6 @@ button.btn.sm {
   align-items: center;
   justify-content: space-between;
 }
-
-.bottom-dock-actions-only {
-  justify-content: flex-end;
 
 .archive-week {
   font-size: 11px;
