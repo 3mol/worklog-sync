@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { GanttView } from './components/GanttView.js';
 import { RawStreamView } from './components/RawStreamView.js';
 import { HistoryReportsView } from './components/HistoryReportsView.js';
+import { WeeklyReviewView } from './components/WeeklyReviewView.js';
 import { SettingsView } from './components/SettingsView.js';
 import { ItemInspectorModal } from './components/ItemInspectorModal.js';
 import { RangeActionModal } from './components/RangeActionModal.js';
@@ -17,6 +18,7 @@ import {
   IconLogo,
   IconMoon,
   IconReport,
+  IconReview,
   IconScan,
   IconSend,
   IconSettings,
@@ -35,7 +37,10 @@ function App() {
   const [theme, setTheme] = useState(() =>
     document.documentElement.dataset.theme === 'light' ? 'light' : 'dark',
   );
-  const [activeTab, setActiveTab] = useState('gantt');
+  const [activeTab, setActiveTab] = useState(() => {
+    const hash = (window.location.hash || '').replace(/^#/, '');
+    return ['gantt', 'review', 'raw', 'reports', 'settings'].includes(hash) ? hash : 'gantt';
+  });
   const [ganttTwoLine, setGanttTwoLine] = useState(false);
   const [showLegend, setShowLegend] = useState(false);
   const [showAllocation, setShowAllocation] = useState(() => {
@@ -530,6 +535,13 @@ function App() {
               甘特图
             </button>
             <button
+              class="nav-tab ${activeTab === 'review' ? 'active' : ''}"
+              onClick=${() => setActiveTab('review')}
+            >
+              <${IconReview} />
+              每周复盘
+            </button>
+            <button
               class="nav-tab ${activeTab === 'raw' ? 'active' : ''}"
               onClick=${() => setActiveTab('raw')}
             >
@@ -671,6 +683,12 @@ function App() {
           onAnalyzeDate=${(d) =>
             triggerAnalyze({ startDate: d, endDate: d, force: false })}
           onScan7d=${scanRecent7d}
+        />`}
+
+        ${activeTab === 'review' &&
+        html`<${WeeklyReviewView}
+          onToast=${showToast}
+          onCopy=${copyMarkdown}
         />`}
 
         ${activeTab === 'raw' &&

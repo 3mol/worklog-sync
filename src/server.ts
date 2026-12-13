@@ -31,7 +31,8 @@ import {
   reportToFeishuBitable,
   type BitableMemberType,
 } from './integrations/feishu-bitable.js';
-import { sendFeishuBotReminder } from './integrations/feishu-bot.js';
+import { sendFeishuBotReminder, sendFeishuReviewReminder } from './integrations/feishu-bot.js';
+import { generateStepDraft, suggestWeeklyTopics } from './llm/review-assistant.js';
 import { reloadCronScheduler, startCronScheduler } from './cron/scheduler.js';
 import {
   computeTimeAllocation,
@@ -752,6 +753,114 @@ app.post('/api/reviews/:weekKey/archive', async (c) => {
     return c.json({ error: '未找到对应周复盘记录' }, 404);
   }
   return c.json({ review });
+});
+
+
+app.post('/api/reviews/suggest-topics', async (c) => {
+  try {
+    const body = (await c.req.json().catch(() => ({}))) as { weekKey?: string };
+    const ctx = getCurrentWeekContext();
+    const targetWeekKey = body.weekKey && isValidWeekKey(body.weekKey) ? body.weekKey : ctx.weekKey;
+    const bounds = getWeekBoundsFromWeekKey(targetWeekKey);
+
+    // Look back 7 days from end of target week (or today if earlier) for richer material
+    const lookbackStart = formatLocalDate(getStartOfLocalDay(7));
+    const startDate = lookbackStart < bounds.weekStart ? lookbackStart : bounds.weekStart;
+    const excludeSet = new Set(db.getExcludeProjects());
+    const items = db
+      .listTimelineItemsByDateRange(startDate, bounds.weekEnd)
+      .filter((i) => i.status !== 'ignored' && !excludeSet.has(i.project));
+
+    const cfg = getRuntimeConfig(db);
+    const res = await suggestWeeklyTopics(items, {
+      apiKey: cfg.openaiApiKey,
+      baseUrl: cfg.openaiBaseUrl,
+      model: cfg.openaiModel,
+    });
+    return c.json({ ...res, itemCount: items.length });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: msg }, 500);
+  }
+});
+
+app.post('/api/reviews/:weekKey/steps/:weekday/assist', async (c) => {
+  try {
+    const weekKey = c.req.param('weekKey');
+    const weekday = Number(c.req.param('weekday'));
+    if (!isValidWeekKey(weekKey)) {
+      return c.json({ error: '无效的 weekKey 格式，应为 YYYY-Www' }, 400);
+    }
+    if (!Number.isInteger(weekday) || weekday < 1 || weekday > 5) {
+      return c.json({ error: 'weekday 必须为 1 到 5 之间的整数' }, 400);
+    }
+
+    const body = (await c.req.json().catch(() => ({}))) as {
+      finalOutputType?: 'note_300' | 'pitch_1min';
+    };
+    let review = db.getWeeklyReview(weekKey);
+    if (!review) {
+      return c.json({ error: '未找到对应周复盘记录' }, 404);
+    }
+    if (body.finalOutputType && body.finalOutputType !== review.finalOutputType) {
+      review = db.updateWeeklyReview(weekKey, { finalOutputType: body.finalOutputType }) ?? review;
+    }
+
+    const excludeSet = new Set(db.getExcludeProjects());
+    const items = db
+      .listTimelineItemsByDateRange(review.weekStart, review.weekEnd)
+      .filter((i) => i.status !== 'ignored' && !excludeSet.has(i.project));
+
+    const cfg = getRuntimeConfig(db);
+    const { draft, usedLlm } = await generateStepDraft(review, weekday, items, {
+      apiKey: cfg.openaiApiKey,
+      baseUrl: cfg.openaiBaseUrl,
+      model: cfg.openaiModel,
+    });
+
+    const updated = db.upsertWeeklyReviewStep(weekKey, weekday, { aiDraft: draft });
+    return c.json({ draft, usedLlm, review: updated });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: msg }, 500);
+  }
+});
+
+app.post('/api/reviews/remind', async (c) => {
+  try {
+    const body = (await c.req.json().catch(() => ({}))) as { forceWeekend?: boolean };
+    const ctx = getCurrentWeekContext();
+    if (ctx.isWeekend && !body.forceWeekend) {
+      return c.json({
+        sent: false,
+        message: '今天是周末放空日，已自动跳过复盘提醒（如需测试可传 forceWeekend: true）',
+      });
+    }
+    const effectiveWeekday = ctx.todayWeekday >= 1 && ctx.todayWeekday <= 5 ? ctx.todayWeekday : 1;
+    const stepDef = WEEKLY_STEP_DEFS.find((d) => d.weekday === effectiveWeekday) ?? WEEKLY_STEP_DEFS[0];
+    const review = db.getWeeklyReview(ctx.weekKey);
+    const cfg = getRuntimeConfig(db);
+
+    const res = await sendFeishuReviewReminder(
+      {
+        weekKey: ctx.weekKey,
+        dayLabel: stepDef.dayLabel,
+        stepTitle: stepDef.title,
+        actionHint: stepDef.actionHint,
+        topicTitle: review?.topicTitle,
+        inheritedSeed: review ? undefined : db.getPreviousWeekSeed(ctx.weekStart),
+      },
+      {
+        webhookUrl: cfg.feishuWebhookUrl,
+        webhookSecret: cfg.feishuWebhookSecret,
+        webUiUrl: cfg.webUiUrl,
+      },
+    );
+    return c.json(res);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: msg }, 500);
+  }
 });
 
 const MIME_TYPES: Record<string, string> = {
