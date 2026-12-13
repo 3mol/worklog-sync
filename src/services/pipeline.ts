@@ -17,6 +17,19 @@ import {
   sendFeishuBotReminder,
   sendFeishuDailyReport,
 } from '../integrations/feishu-bot.js';
+import {
+  getOffsetLocalDate,
+  isRecordCoveredByTimeline,
+  parseDailyReportCutoffHHMM,
+  selectRolling24hReportItems,
+} from './daily-report-window.js';
+
+export {
+  getOffsetLocalDate,
+  isRecordCoveredByTimeline,
+  parseDailyReportCutoffHHMM,
+  selectRolling24hReportItems,
+};
 
 export class RangeValidationError extends Error {
   constructor(message: string) {
@@ -445,7 +458,19 @@ export function getPendingBlocksFromDb(
     records = db.listRawActivitiesSince(0);
   }
 
-  const activities: RawActivity[] = records.map((r) => ({
+  // Filter out individual raw records already covered by existing timeline items
+  // (prevents duplicate nodes when a work session crosses the 18:30 daily report cutoff)
+  const timelineByDate = new Map<string, TimelineItem[]>();
+  const uncoveredRecords = records.filter((r) => {
+    let existing = timelineByDate.get(r.date);
+    if (!existing) {
+      existing = db.listTimelineItems(r.date);
+      timelineByDate.set(r.date, existing);
+    }
+    return !isRecordCoveredByTimeline(r, existing);
+  });
+
+  const activities: RawActivity[] = uncoveredRecords.map((r) => ({
     source: r.source,
     sessionId: r.sessionId,
     project: r.project,
@@ -511,23 +536,45 @@ export async function runDailyReport(
   const targetDate = options.date || todayStr;
   const cfg = getRuntimeConfig(db);
 
+  const isToday = targetDate === todayStr;
+  const yesterdayStr = getOffsetLocalDate(targetDate, -1);
+  const cutoffHHMM = parseDailyReportCutoffHHMM(cfg.dailyReportCron);
+
   // 1. Only run incremental scan when generating today's report
-  if (targetDate === todayStr) {
+  if (isToday) {
     await runScanOnly(db);
   }
 
-  // 2. Fill in any uncovered blocks for targetDate before summarizing
-  const pendingBlocks = getPendingBlocksFromDb(db, { date: targetDate });
+  // 2. Backfill uncovered blocks: for today's report, cover [yesterday, today]
+  // so yesterday's post-18:30 work is analyzed into yesterday's timeline without loss
+  const pendingBlocks = isToday
+    ? getPendingBlocksFromDb(db, { startDate: yesterdayStr, endDate: targetDate })
+    : getPendingBlocksFromDb(db, { date: targetDate });
   if (pendingBlocks.length > 0) {
     await runAnalyzeBlocks(db, pendingBlocks, { notifyBot: false });
   }
 
-  const todayItems = db
-    .listTimelineItems(targetDate)
-    .filter((item) => item.status !== 'ignored')
-    .sort((a, b) => a.startTime.localeCompare(b.startTime));
+  let reportItems: TimelineItem[];
+  let windowLabel: string | undefined;
 
-  if (todayItems.length === 0) {
+  if (isToday) {
+    const rolling = selectRolling24hReportItems(
+      db.listTimelineItems(yesterdayStr),
+      db.listTimelineItems(targetDate),
+      cutoffHHMM,
+    );
+    reportItems = rolling.items;
+    if (rolling.yesterdayEveningCount > 0) {
+      windowLabel = `含昨晚 ${cutoffHHMM} 后`;
+    }
+  } else {
+    reportItems = db
+      .listTimelineItems(targetDate)
+      .filter((item) => item.status !== 'ignored')
+      .sort((a, b) => a.startTime.localeCompare(b.startTime));
+  }
+
+  if (reportItems.length === 0) {
     return {
       date: targetDate,
       hasWorklog: false,
@@ -537,11 +584,16 @@ export async function runDailyReport(
     };
   }
 
-  const report = await generateDailyReport(targetDate, todayItems, {
-    apiKey: cfg.openaiApiKey,
-    baseUrl: cfg.openaiBaseUrl,
-    model: cfg.openaiModel,
-  });
+  const report = await generateDailyReport(
+    targetDate,
+    reportItems,
+    {
+      apiKey: cfg.openaiApiKey,
+      baseUrl: cfg.openaiBaseUrl,
+      model: cfg.openaiModel,
+    },
+    { windowLabel },
+  );
 
   if (options.notify === false) {
     db.saveDailyReport({
