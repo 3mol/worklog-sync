@@ -211,6 +211,8 @@ export function GanttView({
   items,
   rawCount,
   selectedDate,
+  dateMode,
+  weekRangeLabel,
   twoLine,
   onToggleTwoLine,
   showLegend,
@@ -238,9 +240,14 @@ export function GanttView({
   const singleDayMode = entries.length === 1;
   const projectCount = new Set((items || []).map((i) => i.project)).size;
 
-  const heading = selectedDate
-    ? `${selectedDate} · ${getWeekday(selectedDate)}`
-    : '全部日期';
+  const heading =
+    dateMode === 'all'
+      ? '全部日期'
+      : dateMode === 'week'
+        ? `本周 ${weekRangeLabel || ''}`
+        : selectedDate
+          ? `${selectedDate} · ${getWeekday(selectedDate)}`
+          : '全部日期';
 
   let body;
   if (!items || items.length === 0) {
@@ -368,10 +375,11 @@ export function GanttView({
       ${showAllocation &&
       html`
         <${TimeAllocationPanel}
+          dateMode=${dateMode}
           selectedDate=${selectedDate}
           excludeProjects=${excludeProjects}
           refreshToken=${allocRefreshToken}
-          onSelectDate=${onSelectDate}
+          onSelectDay=${onSelectDate}
           onFilterKeyword=${onKeywordChange}
         />
       `}

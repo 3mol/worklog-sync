@@ -10,33 +10,22 @@ function getTodayStr() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-function shiftDateStr(dateStr, deltaDays) {
-  const d = new Date(`${dateStr}T00:00:00`);
-  if (Number.isNaN(d.getTime())) return getTodayStr();
-  d.setDate(d.getDate() + deltaDays);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
 export function TimeAllocationPanel({
+  dateMode,
   selectedDate,
   excludeProjects,
   refreshToken,
-  onSelectDate,
+  onSelectDay,
   onFilterKeyword,
 }) {
-  const [mode, setMode] = useState('day'); // 'day' | 'week'
   const [groupBy, setGroupBy] = useState('project'); // 'project' | 'category' | 'source'
   const [includeExcluded, setIncludeExcluded] = useState(false);
-  const [anchorDate, setAnchorDate] = useState(() => selectedDate || getTodayStr());
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [hoveredKey, setHoveredKey] = useState(null);
 
-  useEffect(() => {
-    if (selectedDate) {
-      setAnchorDate(selectedDate);
-    }
-  }, [selectedDate]);
+  const effectiveMode = dateMode === 'week' ? 'week' : 'day';
+  const anchorDate = selectedDate || getTodayStr();
 
   useEffect(() => {
     let cancelled = false;
@@ -44,8 +33,8 @@ export function TimeAllocationPanel({
       setLoading(true);
       try {
         const params = new URLSearchParams({
-          mode,
-          date: anchorDate || getTodayStr(),
+          mode: effectiveMode,
+          date: anchorDate,
           groupBy,
           includeExcluded: includeExcluded ? 'true' : 'false',
         });
@@ -65,22 +54,23 @@ export function TimeAllocationPanel({
     return () => {
       cancelled = true;
     };
-  }, [mode, anchorDate, groupBy, includeExcluded, excludeProjects?.join(','), refreshToken]);
+  }, [effectiveMode, anchorDate, groupBy, includeExcluded, excludeProjects?.join(','), refreshToken]);
 
   const slices = data?.slices || [];
-  const dailyBreakdown = data?.dailyBreakdown || [];
+  // In week mode, hide weekend days (Sat/Sun) that have no recorded data
+  const dailyBreakdown = (data?.dailyBreakdown || []).filter(
+    (day) => day.weekday <= 5 || day.activeMinutes > 0 || day.itemCount > 0,
+  );
   const maxDayMins = Math.max(
     60,
     ...dailyBreakdown.map((d) => Math.max(d.activeMinutes || 0, d.allocatedMinutes || 0)),
   );
 
   const rangeLabel = data
-    ? mode === 'week'
+    ? effectiveMode === 'week'
       ? `${data.weekKey}（${data.startDate.slice(5)} ~ ${data.endDate.slice(5)}）`
       : data.date
     : anchorDate;
-
-  const stepDays = mode === 'week' ? 7 : 1;
 
   return html`
     <section class="alloc-panel" aria-label="时间分配大饼图">
@@ -90,43 +80,9 @@ export function TimeAllocationPanel({
             <${IconPieChart} />
             时间分配
           </span>
-          <div class="seg-control" role="group" aria-label="统计周期">
-            <button
-              class="seg-btn ${mode === 'day' ? 'active' : ''}"
-              onClick=${() => setMode('day')}
-            >
-              本日
-            </button>
-            <button
-              class="seg-btn ${mode === 'week' ? 'active' : ''}"
-              onClick=${() => setMode('week')}
-            >
-              本周
-            </button>
-          </div>
-          <div class="alloc-nav">
-            <button
-              class="btn icon-btn-sm"
-              title=${mode === 'week' ? '上一周' : '上一天'}
-              onClick=${() => setAnchorDate((d) => shiftDateStr(d, -stepDays))}
-            >
-              ‹
-            </button>
-            <span class="alloc-range-label">${rangeLabel}</span>
-            <button
-              class="btn icon-btn-sm"
-              title=${mode === 'week' ? '下一周' : '下一天'}
-              onClick=${() => setAnchorDate((d) => shiftDateStr(d, stepDays))}
-            >
-              ›
-            </button>
-            <button
-              class="btn btn-xs"
-              onClick=${() => setAnchorDate(getTodayStr())}
-            >
-              ${mode === 'week' ? '本周' : '今天'}
-            </button>
-          </div>
+          <span class="alloc-range-badge">
+            ${effectiveMode === 'week' ? '本周' : '本日'} · ${rangeLabel}
+          </span>
         </div>
 
         <div class="alloc-head-right">
@@ -176,7 +132,7 @@ export function TimeAllocationPanel({
 
         <div class="alloc-list-col">
           ${slices.length === 0
-            ? html`<div class="alloc-empty">该${mode === 'week' ? '周' : '日'}暂无可统计的工作时间块</div>`
+            ? html`<div class="alloc-empty">该${effectiveMode === 'week' ? '周' : '日'}暂无可统计的工作时间块</div>`
             : html`
                 <div class="alloc-slice-list">
                   ${slices.slice(0, 8).map((s) => {
@@ -213,12 +169,15 @@ export function TimeAllocationPanel({
               `}
         </div>
 
-        ${mode === 'week' &&
+        ${effectiveMode === 'week' &&
         dailyBreakdown.length > 0 &&
         html`
           <div class="alloc-week-col" aria-label="本周每日工时分布">
             <div class="alloc-week-title">每日活跃工时（点击切换日期）</div>
-            <div class="alloc-week-bars">
+            <div
+              class="alloc-week-bars"
+              style="grid-template-columns: repeat(${dailyBreakdown.length}, 1fr);"
+            >
               ${dailyBreakdown.map((day) => {
                 const hPct = day.activeMinutes > 0
                   ? Math.max(10, Math.round((day.activeMinutes / maxDayMins) * 100))
@@ -229,10 +188,7 @@ export function TimeAllocationPanel({
                     key=${day.date}
                     class="alloc-day-bar-btn ${isSelected ? 'selected' : ''}"
                     title="${day.date} 周${WEEKDAY_SHORT[day.weekday - 1]}：${formatMinutesShort(day.activeMinutes)}（${day.itemCount} 条）"
-                    onClick=${() => {
-                      setAnchorDate(day.date);
-                      if (onSelectDate) onSelectDate(day.date);
-                    }}
+                    onClick=${() => onSelectDay?.(day.date)}
                   >
                     <span class="alloc-day-val">
                       ${day.activeMinutes > 0 ? formatMinutesShort(day.activeMinutes) : ''}

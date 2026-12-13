@@ -176,3 +176,10 @@ export const IconPieChart = () => html`
     <path d="M10.5 2.7A5.5 5.5 0 0 1 13.3 5.5h-2.8V2.7z" />
   <//>
 `;
+
+export const IconCalendar = () => html`
+  <${Svg}>
+    <rect x="2.2" y="3.2" width="11.6" height="10.6" rx="1.5" />
+    <path d="M5.2 1.8v2.6M10.8 1.8v2.6M2.2 6.5h11.6" />
+  <//>
+`;
