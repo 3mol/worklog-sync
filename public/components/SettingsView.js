@@ -42,7 +42,7 @@ function buildDraft(configData) {
     cronScanNotify: Boolean(s.cronScanNotify),
     dailyReportCron: s.dailyReportCron ?? '30 18 * * *',
     reviewReminderEnabled: Boolean(s.reviewReminderEnabled),
-    reviewReminderCron: s.reviewReminderCron ?? '10 9 * * 1-5',
+    reviewReminderCron: s.reviewReminderCron ?? '20 9 * * 1-5',
     openaiApiKey: '',
     feishuWebhookUrl: '',
     feishuWebhookSecret: '',
@@ -845,23 +845,23 @@ export function SettingsView({
                   <input
                     type="text"
                     style="flex:1; min-width:180px;"
-                    placeholder="10 9 * * 1-5 或 off"
+                    placeholder="20 9 * * 1-5 或 off"
                     value=${draft.reviewReminderCron}
                     onInput=${(e) => updateField('reviewReminderCron', e.target.value)}
                   />
                   <button
                     type="button"
                     class="btn btn-xs"
-                    onClick=${() => updateField('reviewReminderCron', '10 9 * * 1-5')}
+                    onClick=${() => updateField('reviewReminderCron', '20 9 * * 1-5')}
                   >
-                    工作日 09:10
+                    工作日 09:20
                   </button>
                   <button
                     type="button"
                     class="btn btn-xs"
-                    onClick=${() => updateField('reviewReminderCron', '30 13 * * 1-5')}
+                    onClick=${() => updateField('reviewReminderCron', '45 13 * * 1-5')}
                   >
-                    工作日 13:30
+                    工作日 13:45
                   </button>
                   <button
                     type="button"
@@ -887,7 +887,7 @@ export function SettingsView({
                     发送测试卡片
                   </button>
                 </div>
-                <span class="form-hint">默认 10 9 * * 1-5（周一至周五 09:10）</span>
+                <span class="form-hint">默认 20 9 * * 1-5（周一至周五 09:20）</span>
               </div>
             </div>
           `}
