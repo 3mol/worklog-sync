@@ -1,7 +1,7 @@
 import { html } from 'htm/preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { getWeekday } from '../utils/format.js';
-import { IconCalendar } from '../utils/icons.js';
+import { IconCalendar, IconPieChart } from '../utils/icons.js';
 
 const CAL_WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
 
@@ -57,19 +57,91 @@ function buildMonthGrid(year, monthIdx) {
 }
 
 export function UnifiedDateBar({
-  dates,
+  scope = 'timeline', // 'timeline' (homepage charts) | 'all' (raw stream)
   selectedDate,
   dateMode,
+  refreshToken = 0,
+  showAllocation,
+  onToggleAllocation,
   onSelectDate,
   onDateModeChange,
+  onDatesLoaded,
 }) {
+  const [allDates, setAllDates] = useState([]);
+  const [timelineDates, setTimelineDates] = useState([]);
+  const [latestTimelineDate, setLatestTimelineDate] = useState('');
+  const [loaded, setLoaded] = useState(false);
   const [calOpen, setCalOpen] = useState(false);
   const popRef = useRef(null);
+  const initializedRef = useRef(false);
 
-  const availableDates = useMemo(() => [...(dates || [])].sort(), [dates]);
+  // Independently query which dates have data and resolve default date on mount/refresh
+  useEffect(() => {
+    let cancelled = false;
+    async function fetchAvailableDates() {
+      try {
+        const res = await fetch('/api/dates');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (cancelled) return;
+
+        const nextAll = Array.isArray(data.dates) ? [...data.dates].sort() : [];
+        const nextTimeline = Array.isArray(data.timelineDates)
+          ? [...data.timelineDates].sort()
+          : nextAll;
+        const resolvedLatest =
+          data.latestTimelineDate ||
+          (nextTimeline.length > 0
+            ? nextTimeline[nextTimeline.length - 1]
+            : nextAll.length > 0
+              ? nextAll[nextAll.length - 1]
+              : getTodayStr());
+
+        setAllDates(nextAll);
+        setTimelineDates(nextTimeline);
+        setLatestTimelineDate(resolvedLatest);
+        setLoaded(true);
+        onDatesLoaded?.(nextAll);
+
+        if (!initializedRef.current || !selectedDate) {
+          initializedRef.current = true;
+          const defaultDate =
+            scope === 'timeline'
+              ? resolvedLatest
+              : nextAll.length > 0
+                ? nextAll[nextAll.length - 1]
+                : resolvedLatest;
+          if (defaultDate && defaultDate !== selectedDate) {
+            onSelectDate?.(defaultDate);
+          }
+        }
+      } catch {
+        if (!cancelled) {
+          setLoaded(true);
+          if (!initializedRef.current && !selectedDate) {
+            initializedRef.current = true;
+            onSelectDate?.(getTodayStr());
+          }
+        }
+      }
+    }
+    fetchAvailableDates();
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshToken]);
+
+  const availableDates = useMemo(
+    () => (scope === 'timeline' && timelineDates.length > 0 ? timelineDates : allDates),
+    [scope, timelineDates, allDates],
+  );
   const availableSet = useMemo(() => new Set(availableDates), [availableDates]);
   const latestDataDate =
-    availableDates.length > 0 ? availableDates[availableDates.length - 1] : getTodayStr();
+    scope === 'timeline' && latestTimelineDate
+      ? latestTimelineDate
+      : availableDates.length > 0
+        ? availableDates[availableDates.length - 1]
+        : getTodayStr();
   const anchorDate = selectedDate || latestDataDate;
 
   const anchorObj = parseDateStr(anchorDate);
@@ -106,16 +178,14 @@ export function UnifiedDateBar({
   const weekStart = weekDates[0];
   const weekEnd = weekDates[6];
 
-  // Show only dates in the current week that have data (hides empty Sat/Sun or empty days)
+  // Only show dates in the current week that have data (hides empty Sat/Sun or empty days)
   const visibleWeekDates = useMemo(() => {
     const withData = weekDates.filter((d) => availableSet.has(d));
     if (withData.length > 0) return withData;
-    // Fallback if user manually jumped to a week without data yet: show Mon-Fri
     return weekDates.slice(0, 5);
   }, [weekDates, availableSet]);
 
   function jumpWeek(deltaWeeks) {
-    // Prefer jumping to the nearest week in that direction that has data
     const boundary = deltaWeeks < 0 ? weekStart : weekEnd;
     const targetCandidate =
       deltaWeeks < 0
@@ -123,24 +193,24 @@ export function UnifiedDateBar({
         : availableDates.find((d) => d > boundary);
 
     const nextDate = targetCandidate || shiftDays(anchorDate, deltaWeeks * 7);
-    onSelectDate(nextDate);
+    onSelectDate?.(nextDate);
     if (dateMode === 'all') {
-      onDateModeChange('day');
+      onDateModeChange?.('day');
     }
   }
 
   function handlePickDay(d) {
-    onSelectDate(d);
+    onSelectDate?.(d);
     if (dateMode !== 'day') {
-      onDateModeChange('day');
+      onDateModeChange?.('day');
     }
     setCalOpen(false);
   }
 
   function handleSwitchMode(nextMode) {
-    onDateModeChange(nextMode);
+    onDateModeChange?.(nextMode);
     if (nextMode !== 'all' && !selectedDate) {
-      onSelectDate(latestDataDate);
+      onSelectDate?.(latestDataDate);
     }
   }
 
@@ -153,7 +223,7 @@ export function UnifiedDateBar({
   const hasNextDataWeek = availableDates.some((d) => d > weekEnd);
 
   return html`
-    <div class="unified-date-bar" aria-label="统一时间选择器">
+    <div class="unified-date-bar" aria-label="顶部统一时间选择器">
       <div class="unified-date-left">
         <div class="seg-control" role="group" aria-label="时间粒度">
           <button
@@ -186,25 +256,27 @@ export function UnifiedDateBar({
           </button>
 
           <div class="week-pills" role="list">
-            ${visibleWeekDates.map((d) => {
-              const isSelected =
-                dateMode === 'day'
-                  ? d === anchorDate
-                  : dateMode === 'week'
-                    ? weekSet.has(d)
-                    : false;
-              const hasData = availableSet.has(d);
-              return html`
-                <button
-                  key=${d}
-                  class="date-pill ${isSelected ? 'active' : ''} ${dateMode === 'week' && isSelected ? 'week-active' : ''} ${hasData ? '' : 'empty-day'}"
-                  onClick=${() => handlePickDay(d)}
-                  title="${d} ${getWeekday(d)}"
-                >
-                  ${d.slice(5)} ${getWeekday(d)}
-                </button>
-              `;
-            })}
+            ${!loaded
+              ? html`<span class="view-meta">正在查找最近有数据的日期...</span>`
+              : visibleWeekDates.map((d) => {
+                  const isSelected =
+                    dateMode === 'day'
+                      ? d === anchorDate
+                      : dateMode === 'week'
+                        ? weekSet.has(d)
+                        : false;
+                  const hasData = availableSet.has(d);
+                  return html`
+                    <button
+                      key=${d}
+                      class="date-pill ${isSelected ? 'active' : ''} ${dateMode === 'week' && isSelected ? 'week-active' : ''} ${hasData ? '' : 'empty-day'}"
+                      onClick=${() => handlePickDay(d)}
+                      title="${d} ${getWeekday(d)}"
+                    >
+                      ${d.slice(5)} ${getWeekday(d)}
+                    </button>
+                  `;
+                })}
           </div>
 
           <button
@@ -218,13 +290,14 @@ export function UnifiedDateBar({
       </div>
 
       <div class="unified-date-right" ref=${popRef}>
-        ${anchorDate !== latestDataDate &&
+        ${loaded &&
+        anchorDate !== latestDataDate &&
         html`
           <button
             class="btn btn-xs"
             onClick=${() => {
-              onSelectDate(latestDataDate);
-              if (dateMode === 'all') onDateModeChange('day');
+              onSelectDate?.(latestDataDate);
+              if (dateMode === 'all') onDateModeChange?.('day');
             }}
           >
             最新 (${latestDataDate.slice(5)})
@@ -243,6 +316,18 @@ export function UnifiedDateBar({
               ? '日历'
               : anchorDate}
         </button>
+
+        ${typeof onToggleAllocation === 'function' &&
+        html`
+          <button
+            class="btn btn-xs ${showAllocation ? 'active-toggle' : ''}"
+            onClick=${onToggleAllocation}
+            title="显示或收起时间分配大饼图"
+          >
+            <${IconPieChart} />
+            占比图
+          </button>
+        `}
 
         ${calOpen &&
         html`
@@ -300,8 +385,8 @@ export function UnifiedDateBar({
               <button
                 class="btn btn-xs"
                 onClick=${() => {
-                  onSelectDate(latestDataDate);
-                  onDateModeChange('day');
+                  onSelectDate?.(latestDataDate);
+                  onDateModeChange?.('day');
                   setCalOpen(false);
                 }}
               >
@@ -310,7 +395,7 @@ export function UnifiedDateBar({
               <button
                 class="btn btn-xs"
                 onClick=${() => {
-                  onDateModeChange('all');
+                  onDateModeChange?.('all');
                   setCalOpen(false);
                 }}
               >

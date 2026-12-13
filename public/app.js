@@ -7,6 +7,7 @@ import { SettingsView } from './components/SettingsView.js';
 import { ItemInspectorModal } from './components/ItemInspectorModal.js';
 import { RangeActionModal } from './components/RangeActionModal.js';
 import { UnifiedDateBar, getWeekDatesFor } from './components/UnifiedDateBar.js';
+import { TimeAllocationPanel } from './components/TimeAllocationPanel.js';
 import { getWeekday } from './utils/format.js';
 import {
   IconAnalyze,
@@ -46,6 +47,7 @@ function App() {
     }
   });
   const [allocRefreshToken, setAllocRefreshToken] = useState(0);
+  const [datesRefreshToken, setDatesRefreshToken] = useState(0);
   const [selectedGanttId, setSelectedGanttId] = useState(null);
 
   const [dates, setDates] = useState([]);
@@ -159,14 +161,17 @@ function App() {
   }
 
   async function loadDates(preferLatest = false) {
+    setDatesRefreshToken((n) => n + 1);
     try {
       const res = await fetch('/api/dates');
       const data = await res.json();
       const list = data.dates || [];
       setDates(list);
+      const preferred =
+        data.latestTimelineDate || (list.length > 0 ? list[list.length - 1] : '');
       let resolved = selectedDate;
-      if (list.length > 0 && (preferLatest || !resolved)) {
-        resolved = list[list.length - 1];
+      if (preferred && (preferLatest || !resolved)) {
+        resolved = preferred;
         setSelectedDate(resolved);
       }
       return resolved;
@@ -258,7 +263,6 @@ function App() {
 
   useEffect(() => {
     loadConfig();
-    loadDates(true);
     pollJobStatus();
 
     const closeMenus = () => {
@@ -282,6 +286,9 @@ function App() {
   }, []);
 
   useEffect(() => {
+    if ((activeTab === 'gantt' || activeTab === 'raw') && dateMode !== 'all' && !selectedDate) {
+      return;
+    }
     refreshData(activeTab, selectedDate, dateMode);
   }, [activeTab, selectedDate, dateMode]);
 
@@ -619,11 +626,29 @@ function App() {
       <main class="main-page">
         ${(activeTab === 'gantt' || activeTab === 'raw') &&
         html`<${UnifiedDateBar}
-          dates=${dates}
+          scope=${activeTab === 'raw' ? 'all' : 'timeline'}
           selectedDate=${selectedDate}
           dateMode=${dateMode}
+          refreshToken=${datesRefreshToken}
+          showAllocation=${activeTab === 'gantt' ? showAllocation : undefined}
+          onToggleAllocation=${activeTab === 'gantt' ? toggleAllocation : undefined}
           onSelectDate=${(d) => setSelectedDate(d)}
           onDateModeChange=${(m) => setDateMode(m)}
+          onDatesLoaded=${setDates}
+        />`}
+
+        ${activeTab === 'gantt' &&
+        showAllocation &&
+        html`<${TimeAllocationPanel}
+          dateMode=${dateMode}
+          selectedDate=${selectedDate}
+          excludeProjects=${excludeProjects}
+          refreshToken=${allocRefreshToken}
+          onSelectDay=${(d) => {
+            setSelectedDate(d);
+            setDateMode('day');
+          }}
+          onFilterKeyword=${setKeyword}
         />`}
 
         ${activeTab === 'gantt' &&
@@ -637,10 +662,6 @@ function App() {
           onToggleTwoLine=${() => setGanttTwoLine((v) => !v)}
           showLegend=${showLegend}
           onToggleLegend=${() => setShowLegend((v) => !v)}
-          showAllocation=${showAllocation}
-          onToggleAllocation=${toggleAllocation}
-          allocRefreshToken=${allocRefreshToken}
-          onSelectDate=${(d) => { setSelectedDate(d); setDateMode('day'); }}
           keyword=${keyword}
           onKeywordChange=${setKeyword}
           selectedId=${selectedGanttId}

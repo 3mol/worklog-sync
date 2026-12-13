@@ -721,6 +721,34 @@ export class WorklogDatabase {
     return rows.map((r) => r.date);
   }
 
+  listTimelineDates(excludeProjects: string[] = []): string[] {
+    const cleaned = excludeProjects.map((p) => p.trim()).filter(Boolean);
+    if (cleaned.length > 0) {
+      const placeholders = cleaned.map(() => '?').join(',');
+      const filteredRows = this.db
+        .prepare(
+          `SELECT DISTINCT date FROM timeline_items
+           WHERE status != 'ignored'
+             AND date IS NOT NULL AND date != ''
+             AND project NOT IN (${placeholders})
+           ORDER BY date ASC`,
+        )
+        .all(...cleaned) as Array<{ date: string }>;
+      if (filteredRows.length > 0) {
+        return filteredRows.map((r) => r.date);
+      }
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT date FROM timeline_items
+         WHERE status != 'ignored'
+           AND date IS NOT NULL AND date != ''
+         ORDER BY date ASC`,
+      )
+      .all() as Array<{ date: string }>;
+    return rows.map((r) => r.date);
+  }
+
   private parseJsonStringArray(raw: string | null | undefined): string[] {
     if (!raw) return [];
     try {
