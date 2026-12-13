@@ -224,6 +224,10 @@ export function GanttView({
   onContextMenuProject,
   onAnalyzeDate,
   onScan7d,
+  versions = [],
+  activeVersion = null,
+  latestVersion = null,
+  onSelectVersion,
 }) {
   const excludeSet = new Set(excludeProjects || []);
   const groups = new Map();
@@ -298,6 +302,29 @@ export function GanttView({
         <div class="view-bar-left">
           <span class="view-title">${heading}</span>
           <span class="view-meta">${projectCount} 项目 · ${items.length} 条</span>
+          ${dateMode === 'day' &&
+          versions.length > 1 &&
+          html`
+            <select
+              class="version-select"
+              title="切换时间线分析版本（默认展示最新版本）"
+              value=${String(activeVersion ?? latestVersion ?? versions[0].version)}
+              onChange=${(e) => {
+                const v = Number(e.target.value);
+                if (Number.isInteger(v) && v >= 1) {
+                  onSelectVersion?.(v === latestVersion ? null : v);
+                }
+              }}
+            >
+              ${versions.map(
+                (ver) => html`
+                  <option key=${ver.version} value=${String(ver.version)}>
+                    v${ver.version}${ver.version === latestVersion ? '（最新）' : ''} · ${ver.itemCount}条
+                  </option>
+                `,
+              )}
+            </select>
+          `}
           <div class="search-box">
             <span class="search-box-icon"><${IconSearch} /></span>
             <input

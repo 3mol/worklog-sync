@@ -10,7 +10,28 @@ const SECTIONS = [
   { id: 'llm', label: 'LLM 模型' },
   { id: 'feishu', label: '飞书集成' },
   { id: 'cron', label: '定时任务' },
+  { id: 'tokens', label: 'Token 消耗' },
 ];
+
+const OPERATION_LABELS = {
+  timeline_analyze: '时间线分析',
+  daily_report: '每日日报',
+  review_suggest: '周复盘选题',
+  review_draft: '周复盘草稿',
+};
+
+function formatTokens(n) {
+  const num = Number(n || 0);
+  if (!Number.isFinite(num)) return '0';
+  return num.toLocaleString('zh-CN');
+}
+
+function formatTs(ts) {
+  if (!ts) return '-';
+  const d = new Date(ts);
+  const pad = (x) => String(x).padStart(2, '0');
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 function splitListText(text) {
   return String(text || '')
@@ -34,6 +55,7 @@ function buildDraft(configData) {
     blockGapMinutes: String(s.blockGapMinutes ?? 30),
     openaiBaseUrl: s.openaiBaseUrl ?? 'https://api.openai.com/v1',
     openaiModel: s.openaiModel ?? 'gpt-4o-mini',
+    analyzeConcurrency: String(s.analyzeConcurrency ?? 2),
     feishuAppId: s.feishuAppId ?? '',
     feishuBitableAppToken: s.feishuBitableAppToken ?? '',
     feishuBitableTableId: s.feishuBitableTableId ?? '',
@@ -128,6 +150,28 @@ export function SettingsView({
   const [showGrantModal, setShowGrantModal] = useState(false);
   const [bitableBusy, setBitableBusy] = useState(false);
   const [bitableResult, setBitableResult] = useState(null);
+  const [tokenStats, setTokenStats] = useState(null);
+  const [tokenLoading, setTokenLoading] = useState(false);
+
+  const loadTokenStats = async () => {
+    setTokenLoading(true);
+    try {
+      const res = await fetch('/api/token-usage?days=30&limit=30');
+      if (res.ok) {
+        setTokenStats(await res.json());
+      }
+    } catch {
+      // Ignore
+    } finally {
+      setTokenLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (section === 'tokens') {
+      loadTokenStats();
+    }
+  }, [section]);
 
   useEffect(() => {
     setDraft(buildDraft(configData));
@@ -352,6 +396,7 @@ export function SettingsView({
       blockGapMinutes: Number(draft.blockGapMinutes),
       openaiBaseUrl: draft.openaiBaseUrl.trim(),
       openaiModel: draft.openaiModel.trim(),
+      analyzeConcurrency: Number(draft.analyzeConcurrency),
       feishuAppId: draft.feishuAppId.trim(),
       feishuBitableAppToken: draft.feishuBitableAppToken.trim(),
       feishuBitableTableId: draft.feishuBitableTableId.trim(),
@@ -606,6 +651,20 @@ export function SettingsView({
                 onInput=${(v) => updateSecret('openaiApiKey', v)}
                 onToggleClear=${() => toggleClearSecret('openaiApiKey')}
               />
+
+              <div class="form-field">
+                <label class="form-label">多天并发分析数（线程数）</label>
+                <input
+                  type="number"
+                  min="1"
+                  max="10"
+                  value=${draft.analyzeConcurrency}
+                  onInput=${(e) => updateField('analyzeConcurrency', e.target.value)}
+                />
+                <span class="form-hint">
+                  分析或重新分析多天记录时的并发任务数（1–10，默认 2）；数值越大速度越快，但需注意模型 API 速率限制。
+                </span>
+              </div>
             </div>
           `}
 
@@ -889,6 +948,126 @@ export function SettingsView({
                 </div>
                 <span class="form-hint">默认 20 9 * * 1-5（周一至周五 09:20）</span>
               </div>
+            </div>
+          `}
+
+          ${section === 'tokens' &&
+          html`
+            <div class="settings-section">
+              <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px;">
+                <div>
+                  <h2 class="settings-section-title">Token 消耗统计</h2>
+                  <p class="settings-section-desc">
+                    自动记录时间线分析、每日日报与周复盘助手的全部 LLM Token 消耗情况。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  class="btn sm"
+                  disabled=${tokenLoading}
+                  onClick=${loadTokenStats}
+                >
+                  <${IconRotate} />
+                  ${tokenLoading ? '刷新中...' : '刷新'}
+                </button>
+              </div>
+
+              ${!tokenStats
+                ? html`<div class="form-hint">${tokenLoading ? '正在加载 Token 统计...' : '暂无数据'}</div>`
+                : html`
+                    <div class="token-kpi-grid">
+                      <div class="token-kpi-card">
+                        <div class="token-kpi-label">今日消耗</div>
+                        <div class="token-kpi-value">${formatTokens(tokenStats.summary.todayTokens)}</div>
+                      </div>
+                      <div class="token-kpi-card">
+                        <div class="token-kpi-label">近 7 天</div>
+                        <div class="token-kpi-value">${formatTokens(tokenStats.summary.last7dTokens)}</div>
+                      </div>
+                      <div class="token-kpi-card">
+                        <div class="token-kpi-label">近 30 天</div>
+                        <div class="token-kpi-value">${formatTokens(tokenStats.summary.last30dTokens)}</div>
+                      </div>
+                      <div class="token-kpi-card">
+                        <div class="token-kpi-label">累计总消耗（${tokenStats.summary.callCount} 次调用）</div>
+                        <div class="token-kpi-value">${formatTokens(tokenStats.summary.totalTokens)}</div>
+                        <div class="token-kpi-sub">
+                          输入 ${formatTokens(tokenStats.summary.promptTokens)} · 输出 ${formatTokens(tokenStats.summary.completionTokens)}
+                        </div>
+                      </div>
+                    </div>
+
+                    ${tokenStats.byOperation.length > 0 &&
+                    html`
+                      <div class="form-field">
+                        <label class="form-label">近 30 天按场景分布</label>
+                        <div class="token-table-wrap">
+                          <table class="token-table">
+                            <thead>
+                              <tr>
+                                <th>场景</th>
+                                <th>调用次数</th>
+                                <th>输入</th>
+                                <th>输出</th>
+                                <th>合计</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              ${tokenStats.byOperation.map(
+                                (row) => html`
+                                  <tr key=${row.operation}>
+                                    <td>${OPERATION_LABELS[row.operation] || row.operation}</td>
+                                    <td>${row.callCount}</td>
+                                    <td>${formatTokens(row.promptTokens)}</td>
+                                    <td>${formatTokens(row.completionTokens)}</td>
+                                    <td><strong>${formatTokens(row.totalTokens)}</strong></td>
+                                  </tr>
+                                `,
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    `}
+
+                    ${tokenStats.recent.length > 0
+                      ? html`
+                          <div class="form-field">
+                            <label class="form-label">最近调用记录（最新 30 条）</label>
+                            <div class="token-table-wrap">
+                              <table class="token-table">
+                                <thead>
+                                  <tr>
+                                    <th>时间</th>
+                                    <th>场景</th>
+                                    <th>目标日期</th>
+                                    <th>模型</th>
+                                    <th>输入 / 输出</th>
+                                    <th>合计</th>
+                                    <th>耗时</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  ${tokenStats.recent.map(
+                                    (rec) => html`
+                                      <tr key=${rec.id}>
+                                        <td>${formatTs(rec.createdAt)}</td>
+                                        <td>${OPERATION_LABELS[rec.operation] || rec.operation}</td>
+                                        <td>${rec.targetDate || '-'}</td>
+                                        <td>${rec.model}</td>
+                                        <td>${formatTokens(rec.promptTokens)} / ${formatTokens(rec.completionTokens)}</td>
+                                        <td><strong>${formatTokens(rec.totalTokens)}</strong></td>
+                                        <td>${(rec.durationMs / 1000).toFixed(1)}s</td>
+                                      </tr>
+                                    `,
+                                  )}
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        `
+                      : html`<span class="form-hint">暂无 LLM 调用记录，触发分析或日报生成后会自动统计。</span>`}
+                  `}
             </div>
           `}
         </div>

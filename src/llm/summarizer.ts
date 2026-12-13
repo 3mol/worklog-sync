@@ -25,6 +25,32 @@ export interface SummarizerConfig {
   model: string;
 }
 
+export interface LlmTokenUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  durationMs: number;
+  model: string;
+}
+
+export function extractTokenUsage(
+  usage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | null | undefined,
+  model: string,
+  startedAt: number,
+): LlmTokenUsage | undefined {
+  if (!usage) return undefined;
+  const promptTokens = Number(usage.prompt_tokens ?? 0);
+  const completionTokens = Number(usage.completion_tokens ?? 0);
+  const totalTokens = Number(usage.total_tokens ?? promptTokens + completionTokens);
+  return {
+    promptTokens: Number.isFinite(promptTokens) ? Math.max(0, promptTokens) : 0,
+    completionTokens: Number.isFinite(completionTokens) ? Math.max(0, completionTokens) : 0,
+    totalTokens: Number.isFinite(totalTokens) ? Math.max(0, totalTokens) : 0,
+    durationMs: Math.max(0, Date.now() - startedAt),
+    model,
+  };
+}
+
 function fallbackSummarize(blocks: ActivityBlock[]): NewTimelineItem[] {
   return blocks.map((block) => {
     const firstPrompt = block.prompts[0] ?? '日常开发与调试';
@@ -59,7 +85,7 @@ function fallbackSummarize(blocks: ActivityBlock[]): NewTimelineItem[] {
 export async function summarizeBlocks(
   blocks: ActivityBlock[],
   llmConfig: SummarizerConfig,
-): Promise<{ items: NewTimelineItem[]; usedLlm: boolean }> {
+): Promise<{ items: NewTimelineItem[]; usedLlm: boolean; usage?: LlmTokenUsage }> {
   if (blocks.length === 0) {
     return { items: [], usedLlm: false };
   }
@@ -95,6 +121,8 @@ export async function summarizeBlocks(
   ].join('\n');
 
   let rawText = '';
+  let usage: LlmTokenUsage | undefined;
+  const startedAt = Date.now();
   try {
     const completion = await client.chat.completions.create({
       model: llmConfig.model,
@@ -109,6 +137,7 @@ export async function summarizeBlocks(
       ],
     });
     rawText = completion.choices[0]?.message?.content ?? '';
+    usage = extractTokenUsage(completion.usage, completion.model || llmConfig.model, startedAt);
   } catch (err) {
     console.warn('[llm] 调用失败，已回退到本地规则整理:', err);
     return { items: fallbackSummarize(blocks), usedLlm: false };
@@ -119,13 +148,13 @@ export async function summarizeBlocks(
     parsedJson = JSON.parse(rawText);
   } catch {
     console.warn('[llm] 返回非合法 JSON，已回退到本地规则整理');
-    return { items: fallbackSummarize(blocks), usedLlm: false };
+    return { items: fallbackSummarize(blocks), usedLlm: false, usage };
   }
 
   const parsed = TimelineOutputSchema.safeParse(parsedJson);
   if (!parsed.success) {
     console.warn('[llm] 返回结构校验失败，已回退到本地规则整理');
-    return { items: fallbackSummarize(blocks), usedLlm: false };
+    return { items: fallbackSummarize(blocks), usedLlm: false, usage };
   }
 
   const isBlankOrNa = (v: string) => !v || /^(n\/?a|unknown|none|null|-+)$/i.test(v.trim());
@@ -159,7 +188,7 @@ export async function summarizeBlocks(
     };
   });
 
-  return { items, usedLlm: true };
+  return { items, usedLlm: true, usage };
 }
 
 export interface DailyReport {
@@ -168,6 +197,7 @@ export interface DailyReport {
   itemCount: number;
   usedLlm: boolean;
   windowLabel?: string;
+  usage?: LlmTokenUsage;
 }
 
 function fallbackDailyReport(date: string, items: TimelineItem[], windowLabel?: string): DailyReport {
@@ -240,6 +270,7 @@ export async function generateDailyReport(
     '4. 若有 `status === "draft"` 的节点，最后加一行：`待同步：N 项待确认上报`。',
   ].join('\n');
 
+  const startedAt = Date.now();
   const completion = await client.chat.completions.create({
     model: llmConfig.model,
     temperature: 0.3,
@@ -251,10 +282,11 @@ export async function generateDailyReport(
       },
     ],
   });
+  const usage = extractTokenUsage(completion.usage, completion.model || llmConfig.model, startedAt);
 
   const content = completion.choices[0]?.message?.content?.trim();
   if (!content) {
-    return fallbackDailyReport(date, items, windowLabel);
+    return { ...fallbackDailyReport(date, items, windowLabel), usage };
   }
 
   return {
@@ -262,6 +294,7 @@ export async function generateDailyReport(
     itemCount: items.length,
     usedLlm: true,
     windowLabel,
+    usage,
     markdown: content,
   };
 }

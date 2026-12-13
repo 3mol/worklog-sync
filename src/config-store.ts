@@ -6,6 +6,7 @@ import {
   type RuntimeAppConfig,
 } from './config.js';
 import type { WorklogDatabase } from './db/sqlite.js';
+import { normalizeAnalyzeConcurrency } from './services/concurrency.js';
 
 export const SECRET_SETTING_KEYS = [
   'openaiApiKey',
@@ -75,6 +76,7 @@ export function getRuntimeConfig(db: WorklogDatabase): RuntimeAppConfig {
     piSessionsDir: expandHome(raw.piSessionsDir),
     gitScanDirs: raw.gitScanDirs.map(expandHome),
     blockGapMinutes: Number.isFinite(gap) ? Math.max(1, Math.round(gap)) : 30,
+    analyzeConcurrency: normalizeAnalyzeConcurrency(raw.analyzeConcurrency, 2),
   };
 }
 
@@ -253,6 +255,15 @@ export function updateConfigFromPayload(db: WorklogDatabase, body: unknown) {
         throw new ConfigValidationError('会话聚合间隔（blockGapMinutes）必须是 1 到 480 之间的整数');
       }
       nextOverrides.blockGapMinutes = gap;
+      settingsChanged = true;
+    }
+
+    if (incoming.analyzeConcurrency !== undefined) {
+      const conc = Number(incoming.analyzeConcurrency);
+      if (!Number.isFinite(conc) || !Number.isInteger(conc) || conc < 1 || conc > 10) {
+        throw new ConfigValidationError('多天并发分析数（analyzeConcurrency）必须是 1 到 10 之间的整数');
+      }
+      nextOverrides.analyzeConcurrency = conc;
       settingsChanged = true;
     }
 
