@@ -122,7 +122,7 @@ export async function sendFeishuDailyReport(
 
   await postFeishuCard(
     botConfig,
-    `📅 今日工作日报 · ${report.date}（共 ${report.itemCount} 个节点）`,
+    `📅 今日工作日报 · ${report.date}（${report.windowLabel ? `${report.windowLabel} · ` : ''}共 ${report.itemCount} 个节点）`,
     'turquoise',
     sanitizeFeishuMarkdown(report.markdown),
     '打开 Web UI 确认并上报多维表格',

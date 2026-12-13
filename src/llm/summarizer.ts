@@ -167,9 +167,10 @@ export interface DailyReport {
   markdown: string;
   itemCount: number;
   usedLlm: boolean;
+  windowLabel?: string;
 }
 
-function fallbackDailyReport(date: string, items: TimelineItem[]): DailyReport {
+function fallbackDailyReport(date: string, items: TimelineItem[], windowLabel?: string): DailyReport {
   const byProject = new Map<string, TimelineItem[]>();
   for (const item of items) {
     const list = byProject.get(item.project) ?? [];
@@ -189,11 +190,13 @@ function fallbackDailyReport(date: string, items: TimelineItem[]): DailyReport {
   const draftCount = items.filter((i) => i.status === 'draft').length;
   const pendingTip = draftCount > 0 ? `\n\n**待同步**：有 ${draftCount} 项待确认后上报多维表格。` : '';
 
+  const scopeTag = windowLabel ? `${windowLabel}，` : '';
   return {
     date,
     itemCount: items.length,
     usedLlm: false,
-    markdown: `**今日重点**（共 ${items.length} 个节点，聚焦 ${byProject.size} 个项目）\n${lines.join('\n')}${pendingTip}`,
+    windowLabel,
+    markdown: `**今日重点**（${scopeTag}共 ${items.length} 个节点，聚焦 ${byProject.size} 个项目）\n${lines.join('\n')}${pendingTip}`,
   };
 }
 
@@ -201,13 +204,15 @@ export async function generateDailyReport(
   date: string,
   items: TimelineItem[],
   llmConfig: SummarizerConfig,
+  options: { windowLabel?: string } = {},
 ): Promise<DailyReport> {
+  const windowLabel = options.windowLabel;
   if (items.length === 0) {
-    return { date, itemCount: 0, usedLlm: false, markdown: '' };
+    return { date, itemCount: 0, usedLlm: false, markdown: '', windowLabel };
   }
 
   if (!llmConfig.apiKey) {
-    return fallbackDailyReport(date, items);
+    return fallbackDailyReport(date, items, windowLabel);
   }
 
   const client = new OpenAI({
@@ -216,6 +221,7 @@ export async function generateDailyReport(
   });
 
   const nodes = items.map((i) => ({
+    date: i.date,
     time: `${i.startTime}-${i.endTime}`,
     project: i.project,
     category: i.category,
@@ -241,20 +247,21 @@ export async function generateDailyReport(
       { role: 'system', content: systemPrompt },
       {
         role: 'user',
-        content: `日期：${date}\n今日时间线节点：\n${JSON.stringify(nodes, null, 2)}`,
+        content: `日报日期：${date}${windowLabel ? `（滚动统计窗口：${windowLabel}）` : ''}\n工作时间线节点：\n${JSON.stringify(nodes, null, 2)}`,
       },
     ],
   });
 
   const content = completion.choices[0]?.message?.content?.trim();
   if (!content) {
-    return fallbackDailyReport(date, items);
+    return fallbackDailyReport(date, items, windowLabel);
   }
 
   return {
     date,
     itemCount: items.length,
     usedLlm: true,
+    windowLabel,
     markdown: content,
   };
 }
