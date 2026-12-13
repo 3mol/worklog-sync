@@ -77,6 +77,7 @@ export const envDefaultSettings: RawAppSettings = {
 };
 
 export const config = {
+  host: process.env.HOST?.trim() || '127.0.0.1',
   port: Number(process.env.PORT ?? 3456),
   dbPath: process.env.DB_PATH
     ? expandHome(process.env.DB_PATH)

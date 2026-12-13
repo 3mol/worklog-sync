@@ -17,7 +17,11 @@ import {
   sendFeishuBotReminder,
   sendFeishuDailyReport,
 } from '../integrations/feishu-bot.js';
-import { normalizeAnalyzeConcurrency, runWithConcurrency } from './concurrency.js';
+import {
+  normalizeAnalyzeConcurrency,
+  runWithConcurrency,
+  shouldSkipFallbackVersionWrite,
+} from './concurrency.js';
 import {
   getOffsetLocalDate,
   isRecordCoveredByTimeline,
@@ -130,6 +134,8 @@ const jobStatus: JobStatus = {
   lastInsertedCount: 0,
   lastCompletedAt: null,
 };
+
+let activeAnalyzePromise: Promise<unknown> | null = null;
 
 export function getJobStatus(): JobStatus {
   return { ...jobStatus, analyzeActiveDates: [...jobStatus.analyzeActiveDates] };
@@ -320,6 +326,7 @@ export async function runAnalyzeBlocks(
   usedLlm: boolean;
   botNotified: boolean;
   botMessage: string;
+  failedDays: string[];
   tokenUsage: { promptTokens: number; completionTokens: number; totalTokens: number };
 }> {
   if (pendingBlocks.length === 0) {
@@ -328,6 +335,7 @@ export async function runAnalyzeBlocks(
       usedLlm: false,
       botNotified: false,
       botMessage: '没有待整理的记录',
+      failedDays: [],
       tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
     };
   }
@@ -353,7 +361,9 @@ export async function runAnalyzeBlocks(
   let completionTokens = 0;
   let totalTokens = 0;
   const activeDates = new Set<string>();
+  const failedDays: string[] = [];
   const excludeSet = new Set(db.getExcludeProjects());
+  const llmConfigured = Boolean(cfg.openaiApiKey);
 
   const perDayInserted = await runWithConcurrency(
     sortedDays,
@@ -382,6 +392,20 @@ export async function runAnalyzeBlocks(
             durationMs: usage.durationMs,
             success: usedLlm,
           });
+        }
+
+        if (
+          shouldSkipFallbackVersionWrite({
+            createNewVersion: options.createNewVersion,
+            llmConfigured,
+            usedLlm,
+          })
+        ) {
+          failedDays.push(date);
+          console.warn(
+            `[pipeline] ${date} 重新分析时 LLM 调用失败/降级，已保留原版本不写入降级结果`,
+          );
+          return [] as TimelineItem[];
         }
 
         const adjusted = summarized.map((item) =>
@@ -422,6 +446,7 @@ export async function runAnalyzeBlocks(
     usedLlm: anyUsedLlm,
     botNotified,
     botMessage,
+    failedDays: failedDays.sort(),
     tokenUsage: { promptTokens, completionTokens, totalTokens },
   };
 }
@@ -459,7 +484,8 @@ export function triggerAsyncAnalyze(
   jobStatus.lastError = null;
   jobStatus.lastMessage = `正在按天分析（共 ${distinctDays} 天 / ${pendingBlocks.length} 个时间块，${effectiveConcurrency} 并发）`;
 
-  void (async () => {
+  let taskPromise: Promise<void> | null = null;
+  taskPromise = (async () => {
     try {
       const res = await runAnalyzeBlocks(db, pendingBlocks, {
         ...options,
@@ -479,8 +505,18 @@ export function triggerAsyncAnalyze(
         res.tokenUsage.totalTokens > 0
           ? `，消耗 ${res.tokenUsage.totalTokens.toLocaleString()} tokens`
           : '';
-      const modeTip = options.createNewVersion ? '（已生成新版本）' : '';
-      jobStatus.lastMessage = `分析完成（${distinctDays} 天）${modeTip}：新增 ${res.insertedItems.length} 个节点${tokenTip}`;
+      if (res.failedDays.length > 0 && res.insertedItems.length === 0) {
+        const errMsg = `重分析失败（${res.failedDays.join(', ')}）：LLM 调用失败，已保留原版本${tokenTip}`;
+        jobStatus.lastError = errMsg;
+        jobStatus.lastMessage = errMsg;
+      } else {
+        const modeTip = options.createNewVersion ? '（已生成新版本）' : '';
+        const failTip =
+          res.failedDays.length > 0
+            ? `；以下日期 LLM 失败已保留原版本：${res.failedDays.join(', ')}`
+            : '';
+        jobStatus.lastMessage = `分析完成（${distinctDays} 天）${modeTip}：新增 ${res.insertedItems.length} 个节点${tokenTip}${failTip}`;
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       jobStatus.lastError = msg;
@@ -492,8 +528,13 @@ export function triggerAsyncAnalyze(
       jobStatus.analyzeDoneDays = 0;
       jobStatus.analyzeCurrentDate = null;
       jobStatus.analyzeActiveDates = [];
+      if (activeAnalyzePromise === taskPromise) {
+        activeAnalyzePromise = null;
+      }
     }
   })();
+  activeAnalyzePromise = taskPromise;
+  void taskPromise;
 
   return { started: true, jobId, blocksCount: pendingBlocks.length, concurrency: effectiveConcurrency };
 }
@@ -619,13 +660,44 @@ export async function runDailyReport(
     await runScanOnly(db);
   }
 
-  // 2. Backfill uncovered blocks: for today's report, cover [yesterday, today]
-  // so yesterday's post-18:30 work is analyzed into yesterday's timeline without loss
+  // 2. Backfill uncovered blocks: if another analysis job is already running, wait for it
+  // first to avoid duplicate LLM calls and overlapping writes.
+  if (activeAnalyzePromise) {
+    await activeAnalyzePromise.catch(() => undefined);
+  }
+
   const pendingBlocks = isToday
     ? getPendingBlocksFromDb(db, { startDate: yesterdayStr, endDate: targetDate })
     : getPendingBlocksFromDb(db, { date: targetDate });
   if (pendingBlocks.length > 0) {
-    await runAnalyzeBlocks(db, pendingBlocks, { notifyBot: false });
+    const distinctDays = new Set(pendingBlocks.map((b) => b.date)).size;
+    jobStatus.analyzeRunning = true;
+    jobStatus.analyzeBlocksCount = pendingBlocks.length;
+    jobStatus.analyzeTotalDays = distinctDays;
+    jobStatus.analyzeDoneDays = 0;
+    const dailyAnalyzeTask = runAnalyzeBlocks(db, pendingBlocks, {
+      notifyBot: false,
+      onDayProgress: (done, total, date, activeDates) => {
+        jobStatus.analyzeDoneDays = done;
+        jobStatus.analyzeTotalDays = total;
+        jobStatus.analyzeActiveDates = activeDates;
+        jobStatus.analyzeCurrentDate = activeDates[0] ?? date;
+      },
+    });
+    activeAnalyzePromise = dailyAnalyzeTask;
+    try {
+      await dailyAnalyzeTask;
+    } finally {
+      jobStatus.analyzeRunning = false;
+      jobStatus.analyzeBlocksCount = 0;
+      jobStatus.analyzeTotalDays = 0;
+      jobStatus.analyzeDoneDays = 0;
+      jobStatus.analyzeCurrentDate = null;
+      jobStatus.analyzeActiveDates = [];
+      if (activeAnalyzePromise === dailyAnalyzeTask) {
+        activeAnalyzePromise = null;
+      }
+    }
   }
 
   let reportItems: TimelineItem[];

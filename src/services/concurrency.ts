@@ -30,3 +30,16 @@ export function normalizeAnalyzeConcurrency(value: unknown, fallback = 2): numbe
   if (!Number.isFinite(parsed)) return fallback;
   return Math.min(10, Math.max(1, Math.round(parsed)));
 }
+
+/**
+ * Protects high-quality existing timeline versions during force re-analysis:
+ * if LLM is configured and the re-analysis call failed/fell back to local rules,
+ * do NOT overwrite the latest version with a degraded fallback version.
+ */
+export function shouldSkipFallbackVersionWrite(params: {
+  createNewVersion?: boolean;
+  llmConfigured: boolean;
+  usedLlm: boolean;
+}): boolean {
+  return Boolean(params.createNewVersion && params.llmConfigured && !params.usedLlm);
+}

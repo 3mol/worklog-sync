@@ -1,7 +1,6 @@
-import OpenAI from 'openai';
 import { z } from 'zod';
 import type { TimelineItem } from '../db/sqlite.js';
-import { extractTokenUsage, type LlmTokenUsage, type SummarizerConfig } from './summarizer.js';
+import { createOpenAIClient, extractTokenUsage, type LlmTokenUsage, type SummarizerConfig } from './summarizer.js';
 import {
   PRESET_REVIEW_TOPICS,
   WEEKLY_STEP_DEFS,
@@ -100,10 +99,7 @@ export async function suggestWeeklyTopics(
     return { topics: fallbackSuggestTopics(items), usedLlm: false };
   }
 
-  const client = new OpenAI({
-    apiKey: llmConfig.apiKey,
-    baseURL: llmConfig.baseUrl,
-  });
+  const client = createOpenAIClient(llmConfig);
 
   const condensed = items.slice(0, 40).map((i) => ({
     date: i.date,
@@ -246,10 +242,7 @@ export async function generateStepDraft(
     return { draft: fallbackStepDraft(review, weekday, items), usedLlm: false };
   }
 
-  const client = new OpenAI({
-    apiKey: llmConfig.apiKey,
-    baseURL: llmConfig.baseUrl,
-  });
+  const client = createOpenAIClient(llmConfig);
 
   const priorSteps = review.steps
     .filter((s) => s.weekday < weekday && s.content.trim().length > 0)
