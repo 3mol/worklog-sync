@@ -33,6 +33,22 @@ import {
 } from './integrations/feishu-bitable.js';
 import { sendFeishuBotReminder } from './integrations/feishu-bot.js';
 import { reloadCronScheduler, startCronScheduler } from './cron/scheduler.js';
+import {
+  computeTimeAllocation,
+  getWeekDateBounds,
+  parseLocalDate,
+  type AllocationGroupBy,
+  type AllocationMode,
+} from './services/analytics.js';
+import {
+  PRESET_REVIEW_TOPICS,
+  WEEKLY_STEP_DEFS,
+  evaluateStepBaseline,
+  getCurrentWeekContext,
+  getWeekBoundsFromWeekKey,
+  isValidWeekKey,
+  renderWeeklyReviewMarkdown,
+} from './services/weekly-review.js';
 
 const db = new WorklogDatabase(config.dbPath);
 const app = new Hono();
@@ -501,6 +517,220 @@ app.post('/api/daily-report', async (c) => {
     const msg = err instanceof Error ? err.message : String(err);
     return c.json({ error: msg }, 500);
   }
+});
+
+
+const CreateWeeklyReviewSchema = z.object({
+  weekKey: z.string().optional(),
+  topicTitle: z.string().trim().min(1, '请填写本周复盘主题').max(200),
+  topicSource: z
+    .enum(['worklog_ai', 'preset_tech', 'preset_biz', 'preset_retro', 'custom'])
+    .optional(),
+  relatedProjects: z.array(z.string().trim().min(1)).max(20).optional(),
+  relatedItemIds: z.array(z.number().int()).max(100).optional(),
+  finalOutputType: z.enum(['note_300', 'pitch_1min']).optional(),
+});
+
+const PatchWeeklyReviewSchema = z.object({
+  topicTitle: z.string().trim().min(1).max(200).optional(),
+  topicSource: z
+    .enum(['worklog_ai', 'preset_tech', 'preset_biz', 'preset_retro', 'custom'])
+    .optional(),
+  relatedProjects: z.array(z.string().trim().min(1)).max(20).optional(),
+  relatedItemIds: z.array(z.number().int()).max(100).optional(),
+  finalOutputType: z.enum(['note_300', 'pitch_1min']).optional(),
+  finalOutputMarkdown: z.string().max(10000).optional(),
+  nextWeekTopicSeed: z.string().max(500).optional(),
+  status: z.enum(['active', 'archived']).optional(),
+});
+
+const PutWeeklyReviewStepSchema = z.object({
+  content: z.string().max(10000).optional(),
+  durationSeconds: z.number().min(0).max(86400).optional(),
+  status: z.enum(['pending', 'in_progress', 'min_done', 'completed']).optional(),
+});
+
+const ArchiveWeeklyReviewSchema = z.object({
+  finalOutputMarkdown: z.string().max(10000).optional(),
+  nextWeekTopicSeed: z.string().max(500).optional(),
+  fridayNote: z.string().max(10000).optional(),
+});
+
+app.get('/api/analytics/time-allocation', (c) => {
+  try {
+    const modeParam = c.req.query('mode') || 'day';
+    const mode: AllocationMode = modeParam === 'week' ? 'week' : 'day';
+    const dateParam = c.req.query('date') || getTodayLocalDate();
+    parseLocalDate(dateParam);
+
+    const groupByParam = c.req.query('groupBy') || 'project';
+    const groupBy: AllocationGroupBy =
+      groupByParam === 'category' || groupByParam === 'source' ? groupByParam : 'project';
+    const includeExcluded = c.req.query('includeExcluded') === 'true';
+
+    const weekBounds = getWeekDateBounds(dateParam);
+    const startDate = mode === 'week' ? weekBounds.startDate : dateParam;
+    const endDate = mode === 'week' ? weekBounds.endDate : dateParam;
+
+    const items = db.listTimelineItemsByDateRange(startDate, endDate);
+    const excludeProjects = db.getExcludeProjects();
+    const result = computeTimeAllocation(items, {
+      mode,
+      date: dateParam,
+      groupBy,
+      includeExcluded,
+      excludeProjects,
+    });
+    return c.json(result);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: msg }, 400);
+  }
+});
+
+app.get('/api/reviews/current', (c) => {
+  const ctx = getCurrentWeekContext();
+  const review = db.getWeeklyReview(ctx.weekKey);
+  const inheritedSeed = db.getPreviousWeekSeed(ctx.weekStart);
+  const weekItems = db.listTimelineItemsByDateRange(ctx.weekStart, ctx.weekEnd);
+  return c.json({
+    ...ctx,
+    review,
+    inheritedSeed,
+    stepDefs: WEEKLY_STEP_DEFS,
+    presetTopics: PRESET_REVIEW_TOPICS,
+    weekTimelineCount: weekItems.length,
+  });
+});
+
+app.get('/api/reviews', (c) => {
+  const statusParam = c.req.query('status');
+  const status =
+    statusParam === 'active' || statusParam === 'archived' ? statusParam : undefined;
+  const q = c.req.query('q') || undefined;
+  const reviews = db.listWeeklyReviews({ status, q });
+  return c.json({ reviews, stepDefs: WEEKLY_STEP_DEFS });
+});
+
+app.get('/api/reviews/:weekKey/export.md', (c) => {
+  const weekKey = c.req.param('weekKey');
+  if (!isValidWeekKey(weekKey)) {
+    return c.json({ error: '无效的 weekKey 格式，应为 YYYY-Www' }, 400);
+  }
+  const review = db.getWeeklyReview(weekKey);
+  if (!review) {
+    return c.json({ error: '未找到对应周复盘记录' }, 404);
+  }
+  const md = renderWeeklyReviewMarkdown(review);
+  return new Response(md, {
+    headers: {
+      'Content-Type': 'text/markdown; charset=utf-8',
+      'Content-Disposition': `attachment; filename="weekly-review-${weekKey}.md"`,
+    },
+  });
+});
+
+app.get('/api/reviews/:weekKey', (c) => {
+  const weekKey = c.req.param('weekKey');
+  if (!isValidWeekKey(weekKey)) {
+    return c.json({ error: '无效的 weekKey 格式，应为 YYYY-Www' }, 400);
+  }
+  const review = db.getWeeklyReview(weekKey);
+  if (!review) {
+    return c.json({ error: '未找到对应周复盘记录' }, 404);
+  }
+  return c.json({ review, stepDefs: WEEKLY_STEP_DEFS });
+});
+
+app.post('/api/reviews', async (c) => {
+  const rawBody = await c.req.json().catch(() => null);
+  const parsed = CreateWeeklyReviewSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.flatten() }, 400);
+  }
+
+  try {
+    const ctx = getCurrentWeekContext();
+    const weekKey = parsed.data.weekKey || ctx.weekKey;
+    if (!isValidWeekKey(weekKey)) {
+      return c.json({ error: '无效的 weekKey 格式，应为 YYYY-Www' }, 400);
+    }
+    const bounds = getWeekBoundsFromWeekKey(weekKey);
+    const review = db.createWeeklyReview({
+      weekKey: bounds.weekKey,
+      weekStart: bounds.weekStart,
+      weekEnd: bounds.weekEnd,
+      topicTitle: parsed.data.topicTitle,
+      topicSource: parsed.data.topicSource,
+      relatedProjects: parsed.data.relatedProjects,
+      relatedItemIds: parsed.data.relatedItemIds,
+      finalOutputType: parsed.data.finalOutputType,
+    });
+    return c.json({ review });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: msg }, 400);
+  }
+});
+
+app.patch('/api/reviews/:weekKey', async (c) => {
+  const weekKey = c.req.param('weekKey');
+  if (!isValidWeekKey(weekKey)) {
+    return c.json({ error: '无效的 weekKey 格式，应为 YYYY-Www' }, 400);
+  }
+  const rawBody = await c.req.json().catch(() => null);
+  const parsed = PatchWeeklyReviewSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.flatten() }, 400);
+  }
+  const review = db.updateWeeklyReview(weekKey, parsed.data);
+  if (!review) {
+    return c.json({ error: '未找到对应周复盘记录' }, 404);
+  }
+  return c.json({ review });
+});
+
+app.put('/api/reviews/:weekKey/steps/:weekday', async (c) => {
+  const weekKey = c.req.param('weekKey');
+  const weekday = Number(c.req.param('weekday'));
+  if (!isValidWeekKey(weekKey)) {
+    return c.json({ error: '无效的 weekKey 格式，应为 YYYY-Www' }, 400);
+  }
+  if (!Number.isInteger(weekday) || weekday < 1 || weekday > 5) {
+    return c.json({ error: 'weekday 必须为 1 到 5 之间的整数' }, 400);
+  }
+
+  const rawBody = await c.req.json().catch(() => null);
+  const parsed = PutWeeklyReviewStepSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.flatten() }, 400);
+  }
+
+  const review = db.upsertWeeklyReviewStep(weekKey, weekday, parsed.data);
+  if (!review) {
+    return c.json({ error: '未找到对应周复盘记录' }, 404);
+  }
+  const step = review.steps.find((s) => s.weekday === weekday);
+  const baseline = evaluateStepBaseline(step?.content ?? '', step?.durationSeconds ?? 0);
+  return c.json({ review, step, baseline });
+});
+
+app.post('/api/reviews/:weekKey/archive', async (c) => {
+  const weekKey = c.req.param('weekKey');
+  if (!isValidWeekKey(weekKey)) {
+    return c.json({ error: '无效的 weekKey 格式，应为 YYYY-Www' }, 400);
+  }
+  const rawBody = await c.req.json().catch(() => ({}));
+  const parsed = ArchiveWeeklyReviewSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.flatten() }, 400);
+  }
+
+  const review = db.archiveWeeklyReview(weekKey, parsed.data);
+  if (!review) {
+    return c.json({ error: '未找到对应周复盘记录' }, 404);
+  }
+  return c.json({ review });
 });
 
 const MIME_TYPES: Record<string, string> = {

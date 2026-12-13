@@ -36,6 +36,15 @@ function App() {
   const [activeTab, setActiveTab] = useState('gantt');
   const [ganttTwoLine, setGanttTwoLine] = useState(false);
   const [showLegend, setShowLegend] = useState(false);
+  const [showAllocation, setShowAllocation] = useState(() => {
+    try {
+      const saved = localStorage.getItem('worklog-show-alloc');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [allocRefreshToken, setAllocRefreshToken] = useState(0);
   const [selectedGanttId, setSelectedGanttId] = useState(null);
 
   const [dates, setDates] = useState([]);
@@ -70,6 +79,18 @@ function App() {
     setToast({ msg, isError });
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setToast(null), 3500);
+  }
+
+  function toggleAllocation() {
+    setShowAllocation((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('worklog-show-alloc', String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
   }
 
   function toggleTheme() {
@@ -159,6 +180,7 @@ function App() {
       const data = await res.json();
       setTimelineItems(data.items || []);
       setSelectedDateRawCount(Number(data.rawCount ?? 0));
+      setAllocRefreshToken((n) => n + 1);
     } else if (targetTab === 'raw') {
       const res = await fetch(`/api/raw${q}`);
       const data = await res.json();
@@ -592,6 +614,10 @@ function App() {
           onToggleTwoLine=${() => setGanttTwoLine((v) => !v)}
           showLegend=${showLegend}
           onToggleLegend=${() => setShowLegend((v) => !v)}
+          showAllocation=${showAllocation}
+          onToggleAllocation=${toggleAllocation}
+          allocRefreshToken=${allocRefreshToken}
+          onSelectDate=${setSelectedDate}
           keyword=${keyword}
           onKeywordChange=${setKeyword}
           selectedId=${selectedGanttId}

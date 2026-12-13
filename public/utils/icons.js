@@ -169,3 +169,10 @@ export const IconExternalLink = () => html`
     <path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M12 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3" />
   <//>
 `;
+
+export const IconPieChart = () => html`
+  <${Svg}>
+    <path d="M8.5 2.5a5.5 5.5 0 1 0 5 5H8.5V2.5z" />
+    <path d="M10.5 2.7A5.5 5.5 0 0 1 13.3 5.5h-2.8V2.7z" />
+  <//>
+`;
