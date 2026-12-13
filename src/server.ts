@@ -70,7 +70,16 @@ app.get('/api/health', (c) => {
 });
 
 app.get('/api/dates', (c) => {
-  return c.json({ dates: db.listAvailableDates() });
+  const dates = db.listAvailableDates();
+  const excludeProjects = db.getExcludeProjects();
+  const timelineDates = db.listTimelineDates(excludeProjects);
+  const latestTimelineDate =
+    timelineDates.length > 0
+      ? timelineDates[timelineDates.length - 1]
+      : dates.length > 0
+        ? dates[dates.length - 1]
+        : null;
+  return c.json({ dates, timelineDates, latestTimelineDate });
 });
 
 app.get('/api/config', (c) => {
@@ -760,7 +769,10 @@ function serveLocalFile(filePath: string) {
   const ext = path.extname(filePath);
   const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
   return new Response(fs.readFileSync(filePath), {
-    headers: { 'Content-Type': contentType },
+    headers: {
+      'Content-Type': contentType,
+      'Cache-Control': 'no-cache',
+    },
   });
 }
 

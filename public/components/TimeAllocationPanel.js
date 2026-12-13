@@ -5,11 +5,6 @@ import { IconPieChart } from '../utils/icons.js';
 
 const WEEKDAY_SHORT = ['一', '二', '三', '四', '五', '六', '日'];
 
-function getTodayStr() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
 export function TimeAllocationPanel({
   dateMode,
   selectedDate,
@@ -25,16 +20,18 @@ export function TimeAllocationPanel({
   const [hoveredKey, setHoveredKey] = useState(null);
 
   const effectiveMode = dateMode === 'week' ? 'week' : 'day';
-  const anchorDate = selectedDate || getTodayStr();
 
   useEffect(() => {
+    // Wait until UnifiedDateBar resolves the default date with data — never fetch bogus today
+    if (!selectedDate) return undefined;
+
     let cancelled = false;
     async function load() {
       setLoading(true);
       try {
         const params = new URLSearchParams({
           mode: effectiveMode,
-          date: anchorDate,
+          date: selectedDate,
           groupBy,
           includeExcluded: includeExcluded ? 'true' : 'false',
         });
@@ -54,7 +51,7 @@ export function TimeAllocationPanel({
     return () => {
       cancelled = true;
     };
-  }, [effectiveMode, anchorDate, groupBy, includeExcluded, excludeProjects?.join(','), refreshToken]);
+  }, [effectiveMode, selectedDate, groupBy, includeExcluded, excludeProjects?.join(','), refreshToken]);
 
   const slices = data?.slices || [];
   // In week mode, hide weekend days (Sat/Sun) that have no recorded data
@@ -70,7 +67,7 @@ export function TimeAllocationPanel({
     ? effectiveMode === 'week'
       ? `${data.weekKey}（${data.startDate.slice(5)} ~ ${data.endDate.slice(5)}）`
       : data.date
-    : anchorDate;
+    : selectedDate || '加载中...';
 
   return html`
     <section class="alloc-panel" aria-label="时间分配大饼图">
@@ -131,42 +128,44 @@ export function TimeAllocationPanel({
         </div>
 
         <div class="alloc-list-col">
-          ${slices.length === 0
-            ? html`<div class="alloc-empty">该${effectiveMode === 'week' ? '周' : '日'}暂无可统计的工作时间块</div>`
-            : html`
-                <div class="alloc-slice-list">
-                  ${slices.slice(0, 8).map((s) => {
-                    const color = getSliceColor(s, groupBy);
-                    const pct = Math.round(s.ratio * 100);
-                    const isHover = hoveredKey === s.key;
-                    return html`
-                      <button
-                        key=${s.key}
-                        class="alloc-slice-row ${isHover ? 'active' : ''}"
-                        onMouseEnter=${() => setHoveredKey(s.key)}
-                        onMouseLeave=${() => setHoveredKey(null)}
-                        onClick=${() => {
-                          if (groupBy === 'project' && onFilterKeyword) {
-                            onFilterKeyword(s.key);
-                          }
-                        }}
-                        title=${groupBy === 'project' ? `点击按「${s.label}」筛选甘特图` : s.label}
-                      >
-                        <span class="alloc-dot" style="background:${color};"></span>
-                        <span class="alloc-slice-name">${s.label}</span>
-                        <span class="alloc-bar-track">
-                          <span
-                            class="alloc-bar-fill"
-                            style="width:${Math.max(4, pct)}%; background:${color};"
-                          ></span>
-                        </span>
-                        <span class="alloc-slice-time">${formatMinutesShort(s.minutes)}</span>
-                        <span class="alloc-slice-pct">${pct}%</span>
-                      </button>
-                    `;
-                  })}
-                </div>
-              `}
+          ${!selectedDate || (loading && !data)
+            ? html`<div class="alloc-empty">正在加载时间分配数据...</div>`
+            : slices.length === 0
+              ? html`<div class="alloc-empty">该${effectiveMode === 'week' ? '周' : '日'}暂无可统计的工作时间块</div>`
+              : html`
+                  <div class="alloc-slice-list">
+                    ${slices.slice(0, 8).map((s) => {
+                      const color = getSliceColor(s, groupBy);
+                      const pct = Math.round(s.ratio * 100);
+                      const isHover = hoveredKey === s.key;
+                      return html`
+                        <button
+                          key=${s.key}
+                          class="alloc-slice-row ${isHover ? 'active' : ''}"
+                          onMouseEnter=${() => setHoveredKey(s.key)}
+                          onMouseLeave=${() => setHoveredKey(null)}
+                          onClick=${() => {
+                            if (groupBy === 'project' && onFilterKeyword) {
+                              onFilterKeyword(s.key);
+                            }
+                          }}
+                          title=${groupBy === 'project' ? `点击按「${s.label}」筛选甘特图` : s.label}
+                        >
+                          <span class="alloc-dot" style="background:${color};"></span>
+                          <span class="alloc-slice-name">${s.label}</span>
+                          <span class="alloc-bar-track">
+                            <span
+                              class="alloc-bar-fill"
+                              style="width:${Math.max(4, pct)}%; background:${color};"
+                            ></span>
+                          </span>
+                          <span class="alloc-slice-time">${formatMinutesShort(s.minutes)}</span>
+                          <span class="alloc-slice-pct">${pct}%</span>
+                        </button>
+                      `;
+                    })}
+                  </div>
+                `}
         </div>
 
         ${effectiveMode === 'week' &&
