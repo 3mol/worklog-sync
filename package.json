@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/server.ts",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "start": "tsx src/server.ts",
+    "start:prod": "node dist/server.js",
     "scan": "tsx src/cli-scan.ts",
     "typecheck": "tsc --noEmit"
   },
