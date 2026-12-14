@@ -2,6 +2,7 @@ import cron, { type ScheduledTask } from 'node-cron';
 import { getRuntimeConfig } from '../config-store.js';
 import type { WorklogDatabase } from '../db/sqlite.js';
 import {
+  cancelPendingRetries,
   runDailyReport,
   runScanAndSummarize,
   runScanOnly,
@@ -14,6 +15,7 @@ let dailyTask: ScheduledTask | null = null;
 let reviewTask: ScheduledTask | null = null;
 
 export function stopCronScheduler(): void {
+  cancelPendingRetries();
   if (scanTask) {
     scanTask.stop();
     scanTask = null;

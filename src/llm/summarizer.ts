@@ -99,7 +99,7 @@ function fallbackSummarize(blocks: ActivityBlock[]): NewTimelineItem[] {
 export async function summarizeBlocks(
   blocks: ActivityBlock[],
   llmConfig: SummarizerConfig,
-): Promise<{ items: NewTimelineItem[]; usedLlm: boolean; usage?: LlmTokenUsage }> {
+): Promise<{ items: NewTimelineItem[]; usedLlm: boolean; usage?: LlmTokenUsage; error?: string }> {
   if (blocks.length === 0) {
     return { items: [], usedLlm: false };
   }
@@ -150,22 +150,25 @@ export async function summarizeBlocks(
     rawText = completion.choices[0]?.message?.content ?? '';
     usage = extractTokenUsage(completion.usage, completion.model || llmConfig.model, startedAt);
   } catch (err) {
-    console.warn('[llm] 调用失败，已回退到本地规则整理:', err);
-    return { items: fallbackSummarize(blocks), usedLlm: false };
+    const reason = err instanceof Error ? err.message : String(err);
+    console.warn('[llm] 时间线分析调用失败，已中止写入降级结果:', reason);
+    return { items: [], usedLlm: false, error: reason };
   }
 
   let parsedJson: unknown;
   try {
     parsedJson = JSON.parse(rawText);
   } catch {
-    console.warn('[llm] 返回非合法 JSON，已回退到本地规则整理');
-    return { items: fallbackSummarize(blocks), usedLlm: false, usage };
+    const reason = 'LLM 返回非合法 JSON';
+    console.warn(`[llm] ${reason}，已中止写入降级结果`);
+    return { items: [], usedLlm: false, usage, error: reason };
   }
 
   const parsed = TimelineOutputSchema.safeParse(parsedJson);
   if (!parsed.success) {
-    console.warn('[llm] 返回结构校验失败，已回退到本地规则整理');
-    return { items: fallbackSummarize(blocks), usedLlm: false, usage };
+    const reason = 'LLM 返回结构校验失败';
+    console.warn(`[llm] ${reason}，已中止写入降级结果`);
+    return { items: [], usedLlm: false, usage, error: reason };
   }
 
   const isBlankOrNa = (v: string) => !v || /^(n\/?a|unknown|none|null|-+)$/i.test(v.trim());
@@ -209,6 +212,7 @@ export interface DailyReport {
   usedLlm: boolean;
   windowLabel?: string;
   usage?: LlmTokenUsage;
+  error?: string;
 }
 
 function fallbackDailyReport(date: string, items: TimelineItem[], windowLabel?: string): DailyReport {
@@ -295,7 +299,17 @@ export async function generateDailyReport(
 
     const content = completion.choices[0]?.message?.content?.trim();
     if (!content) {
-      return { ...fallbackDailyReport(date, items, windowLabel), usage };
+      const reason = 'LLM 返回空日报内容';
+      console.warn(`[llm] ${reason}，已跳过不可读兜底摘要`);
+      return {
+        date,
+        itemCount: items.length,
+        usedLlm: false,
+        windowLabel,
+        usage,
+        markdown: '',
+        error: reason,
+      };
     }
 
     return {
@@ -307,7 +321,15 @@ export async function generateDailyReport(
       markdown: content,
     };
   } catch (err) {
-    console.warn('[llm] 日报生成调用失败，已回退到本地规则汇总:', err);
-    return fallbackDailyReport(date, items, windowLabel);
+    const reason = err instanceof Error ? err.message : String(err);
+    console.warn('[llm] 日报生成调用失败，已跳过不可读兜底摘要:', reason);
+    return {
+      date,
+      itemCount: items.length,
+      usedLlm: false,
+      windowLabel,
+      markdown: '',
+      error: reason,
+    };
   }
 }

@@ -16,7 +16,7 @@ function generateSign(timestamp: number, secret: string): string {
 async function postFeishuCard(
   botConfig: FeishuBotConfig,
   title: string,
-  template: 'blue' | 'green' | 'turquoise',
+  template: 'blue' | 'green' | 'turquoise' | 'orange' | 'red',
   markdownContent: string,
   buttonText: string,
 ): Promise<void> {
@@ -169,4 +169,49 @@ export async function sendFeishuReviewReminder(
   );
 
   return { sent: true, message: `已推送 ${params.dayLabel} 复盘提醒到飞书群` };
+}
+
+export async function sendFeishuFailureNotice(
+  params: {
+    date: string;
+    stage: 'analyze' | 'daily_report';
+    reason: string;
+    retryAtLabel?: string | null;
+    isDelayedRetry?: boolean;
+  },
+  botConfig: FeishuBotConfig,
+): Promise<{ sent: boolean; message: string }> {
+  if (!botConfig.webhookUrl) {
+    return { sent: false, message: 'FEISHU_WEBHOOK_URL 未配置，已跳过失败告警推送' };
+  }
+
+  const stageLabel = params.stage === 'analyze' ? '时间线 AI 分析' : '每日日报 AI 汇总';
+  const cleanReason = String(params.reason || 'LLM 调用失败').slice(0, 240);
+  const lines: string[] = [
+    `**状态**：${params.date} 的${stageLabel}未执行成功，已跳过不可读的兜底摘要推送，也不会写入异常时间线。`,
+    `**失败原因**：\`${cleanReason}\``,
+  ];
+
+  if (params.retryAtLabel) {
+    lines.push(
+      `**自动重试**：已安排在 **${params.retryAtLabel}**（5 小时后）自动重新触发完整分析与日报生成。`,
+    );
+  } else if (params.isDelayedRetry) {
+    lines.push('**自动重试**：本次为 5 小时延迟重试且仍未成功，不再继续自动重试，请检查模型额度或配置。');
+  }
+
+  lines.push('', '> 额度恢复后，也可随时打开 Web UI 手动点击「分析」补齐当天时间线。');
+
+  await postFeishuCard(
+    botConfig,
+    `⚠️ 今日工作日志暂未完成分析 · ${params.date}`,
+    'orange',
+    lines.join('\n'),
+    '打开 Web UI 查看与手动分析',
+  );
+
+  return {
+    sent: true,
+    message: `已推送 ${params.date} 分析失败提示到飞书群${params.retryAtLabel ? `（已安排 ${params.retryAtLabel} 自动重试）` : ''}`,
+  };
 }
