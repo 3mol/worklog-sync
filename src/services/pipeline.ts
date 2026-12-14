@@ -16,7 +16,14 @@ import {
 import {
   sendFeishuBotReminder,
   sendFeishuDailyReport,
+  sendFeishuFailureNotice,
 } from '../integrations/feishu-bot.js';
+import {
+  DEFAULT_RETRY_DELAY_MS,
+  DelayedRetryManager,
+  formatRetryTimeLabel,
+  type ScheduledRetryInfo,
+} from './retry-scheduler.js';
 import {
   normalizeAnalyzeConcurrency,
   runWithConcurrency,
@@ -117,6 +124,7 @@ export interface JobStatus {
   lastError: string | null;
   lastInsertedCount: number;
   lastCompletedAt: number | null;
+  pendingRetries: ScheduledRetryInfo[];
 }
 
 const jobStatus: JobStatus = {
@@ -133,12 +141,23 @@ const jobStatus: JobStatus = {
   lastError: null,
   lastInsertedCount: 0,
   lastCompletedAt: null,
+  pendingRetries: [],
 };
+
+const dailyReportRetryManager = new DelayedRetryManager(1);
+
+export function cancelPendingRetries(): void {
+  dailyReportRetryManager.cancelAll();
+}
 
 let activeAnalyzePromise: Promise<unknown> | null = null;
 
 export function getJobStatus(): JobStatus {
-  return { ...jobStatus, analyzeActiveDates: [...jobStatus.analyzeActiveDates] };
+  return {
+    ...jobStatus,
+    analyzeActiveDates: [...jobStatus.analyzeActiveDates],
+    pendingRetries: dailyReportRetryManager.getPending(),
+  };
 }
 
 function getCursorKey(scannerName: string): string {
@@ -327,6 +346,7 @@ export async function runAnalyzeBlocks(
   botNotified: boolean;
   botMessage: string;
   failedDays: string[];
+  lastError: string | null;
   tokenUsage: { promptTokens: number; completionTokens: number; totalTokens: number };
 }> {
   if (pendingBlocks.length === 0) {
@@ -336,6 +356,7 @@ export async function runAnalyzeBlocks(
       botNotified: false,
       botMessage: '没有待整理的记录',
       failedDays: [],
+      lastError: null,
       tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
     };
   }
@@ -362,6 +383,7 @@ export async function runAnalyzeBlocks(
   let totalTokens = 0;
   const activeDates = new Set<string>();
   const failedDays: string[] = [];
+  let lastError: string | null = null;
   const excludeSet = new Set(db.getExcludeProjects());
   const llmConfigured = Boolean(cfg.openaiApiKey);
 
@@ -372,7 +394,7 @@ export async function runAnalyzeBlocks(
       activeDates.add(date);
       options.onDayProgress?.(doneDays, sortedDays.length, date, [...activeDates].sort());
       try {
-        const { items: summarized, usedLlm, usage } = await summarizeBlocks(dayBlocks, {
+        const { items: summarized, usedLlm, usage, error } = await summarizeBlocks(dayBlocks, {
           apiKey: cfg.openaiApiKey,
           baseUrl: cfg.openaiBaseUrl,
           model: cfg.openaiModel,
@@ -394,7 +416,10 @@ export async function runAnalyzeBlocks(
           });
         }
 
+        // Whenever LLM is configured and failed (e.g. token quota exceeded / timeout),
+        // never write unreadable fallback items into timeline_items.
         if (
+          (llmConfigured && !usedLlm) ||
           shouldSkipFallbackVersionWrite({
             createNewVersion: options.createNewVersion,
             llmConfigured,
@@ -402,8 +427,9 @@ export async function runAnalyzeBlocks(
           })
         ) {
           failedDays.push(date);
+          lastError = error || 'LLM 调用失败';
           console.warn(
-            `[pipeline] ${date} 重新分析时 LLM 调用失败/降级，已保留原版本不写入降级结果`,
+            `[pipeline] ${date} AI 分析失败（${lastError}），已中止写入降级结果`,
           );
           return [] as TimelineItem[];
         }
@@ -447,6 +473,7 @@ export async function runAnalyzeBlocks(
     botNotified,
     botMessage,
     failedDays: failedDays.sort(),
+    lastError,
     tokenUsage: { promptTokens, completionTokens, totalTokens },
   };
 }
@@ -506,7 +533,8 @@ export function triggerAsyncAnalyze(
           ? `，消耗 ${res.tokenUsage.totalTokens.toLocaleString()} tokens`
           : '';
       if (res.failedDays.length > 0 && res.insertedItems.length === 0) {
-        const errMsg = `重分析失败（${res.failedDays.join(', ')}）：LLM 调用失败，已保留原版本${tokenTip}`;
+        const reasonTip = res.lastError ? `：${res.lastError}` : '';
+        const errMsg = `分析未完成（${res.failedDays.join(', ')}）${reasonTip}，未写入不可读兜底结果${tokenTip}`;
         jobStatus.lastError = errMsg;
         jobStatus.lastMessage = errMsg;
       } else {
@@ -641,22 +669,87 @@ export interface DailyReportResult {
   sent: boolean;
   message: string;
   report: DailyReport | null;
+  failed?: boolean;
+  retryAt?: number | null;
 }
 
 export async function runDailyReport(
   db: WorklogDatabase,
-  options: { date?: string; notify?: boolean } = {},
+  options: {
+    date?: string;
+    notify?: boolean;
+    isDelayedRetry?: boolean;
+    retryDelayMs?: number;
+  } = {},
 ): Promise<DailyReportResult> {
   const todayStr = getTodayLocalDate();
   const targetDate = options.date || todayStr;
   const cfg = getRuntimeConfig(db);
+  const llmConfigured = Boolean(cfg.openaiApiKey);
+  const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
 
   const isToday = targetDate === todayStr;
   const yesterdayStr = getOffsetLocalDate(targetDate, -1);
   const cutoffHHMM = parseDailyReportCutoffHHMM(cfg.dailyReportCron);
 
-  // 1. Only run incremental scan when generating today's report
-  if (isToday) {
+  const handleLlmFailure = async (
+    stage: 'analyze' | 'daily_report',
+    reason: string,
+  ): Promise<DailyReportResult> => {
+    const sched = dailyReportRetryManager.schedule(targetDate, retryDelayMs, async () => {
+      console.log(`[retry] 5 小时延迟重试触发：重新执行 ${targetDate} 分析与日报生成...`);
+      const retryRes = await runDailyReport(db, {
+        date: targetDate,
+        notify: options.notify,
+        isDelayedRetry: true,
+        retryDelayMs,
+      });
+      console.log(`[retry] ${targetDate} 延迟重试结果: ${retryRes.message}`);
+    });
+
+    const retryAtLabel = sched.scheduled && sched.retryAt
+      ? formatRetryTimeLabel(sched.retryAt)
+      : null;
+
+    let sent = false;
+    if (options.notify !== false) {
+      try {
+        const notice = await sendFeishuFailureNotice(
+          {
+            date: targetDate,
+            stage,
+            reason,
+            retryAtLabel,
+            isDelayedRetry: options.isDelayedRetry,
+          },
+          {
+            webhookUrl: cfg.feishuWebhookUrl,
+            webhookSecret: cfg.feishuWebhookSecret,
+            webUiUrl: cfg.webUiUrl,
+          },
+        );
+        sent = notice.sent;
+      } catch (notifyErr) {
+        console.warn('[pipeline] 推送分析失败告警卡片异常:', notifyErr);
+      }
+    }
+
+    const retryTip = retryAtLabel
+      ? `，已安排在 ${retryAtLabel}（5 小时后）自动重试`
+      : '';
+    return {
+      date: targetDate,
+      hasWorklog: false,
+      sent,
+      failed: true,
+      retryAt: sched.retryAt,
+      message: `${targetDate} 无法完成 AI 分析（${reason}），未生成/推送不可读兜底摘要${retryTip}`,
+      report: null,
+    };
+  };
+
+  // 1. Only run incremental scan when generating today's report (or delayed retry)
+  if (isToday || options.isDelayedRetry) {
     await runScanOnly(db);
   }
 
@@ -685,8 +778,9 @@ export async function runDailyReport(
       },
     });
     activeAnalyzePromise = dailyAnalyzeTask;
+    let analyzeRes;
     try {
-      await dailyAnalyzeTask;
+      analyzeRes = await dailyAnalyzeTask;
     } finally {
       jobStatus.analyzeRunning = false;
       jobStatus.analyzeBlocksCount = 0;
@@ -697,6 +791,13 @@ export async function runDailyReport(
       if (activeAnalyzePromise === dailyAnalyzeTask) {
         activeAnalyzePromise = null;
       }
+    }
+
+    if (llmConfigured && analyzeRes.failedDays.length > 0) {
+      return handleLlmFailure(
+        'analyze',
+        analyzeRes.lastError || `以下日期分析失败: ${analyzeRes.failedDays.join(', ')}`,
+      );
     }
   }
 
@@ -753,6 +854,13 @@ export async function runDailyReport(
       success: report.usedLlm,
     });
   }
+
+  if (llmConfigured && !report.usedLlm) {
+    return handleLlmFailure('daily_report', report.error || '日报 LLM 汇总失败');
+  }
+
+  // Analysis and daily report succeeded: cancel any pending delayed retry for targetDate
+  dailyReportRetryManager.clearSuccess(targetDate);
 
   if (options.notify === false) {
     db.saveDailyReport({
