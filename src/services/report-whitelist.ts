@@ -124,6 +124,18 @@ export function compileWhitelistRules(rules: readonly string[]): CompiledWhiteli
   return compiled;
 }
 
+export function findMatchingWhitelistRule(
+  project: string,
+  rules: readonly string[],
+): string | null {
+  for (const rule of compileWhitelistRules(rules)) {
+    if (rule.test(project)) {
+      return rule.raw;
+    }
+  }
+  return null;
+}
+
 export function matchWhitelistRules(project: string, rules: readonly string[]): boolean {
   const compiled = compileWhitelistRules(rules);
   if (compiled.length === 0) return true;

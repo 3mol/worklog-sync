@@ -5,7 +5,10 @@ import { RawStreamView } from './components/RawStreamView.js';
 import { HistoryReportsView } from './components/HistoryReportsView.js';
 import { WeeklyReviewView } from './components/WeeklyReviewView.js';
 import { SettingsView } from './components/SettingsView.js';
-import { isProjectAllowedForReport } from './utils/report-whitelist.js';
+import {
+  findMatchingWhitelistRule,
+  isProjectAllowedForReport,
+} from './utils/report-whitelist.js';
 import { ItemInspectorModal } from './components/ItemInspectorModal.js';
 import { RangeActionModal } from './components/RangeActionModal.js';
 import { UnifiedDateBar, getWeekDatesFor } from './components/UnifiedDateBar.js';
@@ -15,9 +18,11 @@ import {
   IconAnalyze,
   IconBan,
   IconCheck,
+  IconClose,
   IconGantt,
   IconLogo,
   IconMoon,
+  IconPlus,
   IconReport,
   IconReview,
   IconScan,
@@ -811,49 +816,101 @@ function App() {
       />
 
       ${ctxMenu &&
-      html`
-        <div
-          class="ctx-menu"
-          style="left:${ctxMenu.x}px; top:${ctxMenu.y}px;"
-          onClick=${(e) => e.stopPropagation()}
-        >
-          ${excludeSet.has(ctxMenu.project)
-            ? html`
-                <button
-                  class="dropdown-item"
-                  onClick=${() => {
-                    saveConfig(
-                      {
-                        excludeProjects: excludeProjects.filter(
-                          (p) => p !== ctxMenu.project,
-                        ),
-                      },
-                      `已恢复「${ctxMenu.project}」上报`,
-                    );
-                    setCtxMenu(null);
-                  }}
-                >
-                  <${IconCheck} />
-                  恢复上报「${ctxMenu.project}」
-                </button>
-              `
-            : html`
-                <button
-                  class="dropdown-item"
-                  onClick=${() => {
-                    saveConfig(
-                      { excludeProjects: [...excludeProjects, ctxMenu.project] },
-                      `已排除「${ctxMenu.project}」上报`,
-                    );
-                    setCtxMenu(null);
-                  }}
-                >
-                  <${IconBan} />
-                  排除上报「${ctxMenu.project}」
-                </button>
-              `}
-        </div>
-      `}
+      (() => {
+        const proj = ctxMenu.project;
+        const isExcluded = excludeSet.has(proj);
+        const isExactWhitelisted = reportWhitelist.includes(proj);
+        const matchedRule = isExactWhitelisted
+          ? proj
+          : findMatchingWhitelistRule(proj, reportWhitelist);
+
+        return html`
+          <div
+            class="ctx-menu"
+            style="left:${ctxMenu.x}px; top:${ctxMenu.y}px;"
+            onClick=${(e) => e.stopPropagation()}
+          >
+            ${isExcluded
+              ? html`
+                  <button
+                    class="dropdown-item"
+                    onClick=${() => {
+                      saveConfig(
+                        {
+                          excludeProjects: excludeProjects.filter((p) => p !== proj),
+                        },
+                        `已恢复「${proj}」上报`,
+                      );
+                      setCtxMenu(null);
+                    }}
+                  >
+                    <${IconCheck} />
+                    恢复上报「${proj}」
+                  </button>
+                `
+              : html`
+                  <button
+                    class="dropdown-item"
+                    onClick=${() => {
+                      saveConfig(
+                        { excludeProjects: [...excludeProjects, proj] },
+                        `已排除「${proj}」上报`,
+                      );
+                      setCtxMenu(null);
+                    }}
+                  >
+                    <${IconBan} />
+                    排除上报「${proj}」
+                  </button>
+                `}
+            <div class="dropdown-divider"></div>
+            ${isExactWhitelisted
+              ? html`
+                  <button
+                    class="dropdown-item"
+                    onClick=${() => {
+                      saveConfig(
+                        {
+                          reportWhitelist: reportWhitelist.filter((r) => r !== proj),
+                        },
+                        `已将「${proj}」移出上报白名单`,
+                      );
+                      setCtxMenu(null);
+                    }}
+                  >
+                    <${IconClose} />
+                    移出白名单「${proj}」
+                  </button>
+                `
+              : matchedRule
+                ? html`
+                    <button
+                      class="dropdown-item"
+                      disabled
+                      title=${`由白名单规则「${matchedRule}」匹配；如需单独屏蔽请点击上方「排除上报」或在设置中调整规则`}
+                    >
+                      <${IconCheck} />
+                      已命中白名单（${matchedRule}）
+                    </button>
+                  `
+                : html`
+                    <button
+                      class="dropdown-item"
+                      onClick=${() => {
+                        saveConfig(
+                          { reportWhitelist: [...reportWhitelist, proj] },
+                          `已将「${proj}」加入上报白名单`,
+                        );
+                        setCtxMenu(null);
+                      }}
+                    >
+                      <${IconPlus} />
+                      加入白名单「${proj}」
+                    </button>
+                  `}
+          </div>
+        `;
+      })()}
 
       ${toast &&
       html`<div class="toast ${toast.isError ? 'err' : ''}">${toast.msg}</div>`}
