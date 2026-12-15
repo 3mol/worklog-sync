@@ -34,7 +34,9 @@ import {
   getOffsetLocalDate,
   isRecordCoveredByTimeline,
   parseDailyReportCutoffHHMM,
+  resolveScheduledReportWindow,
   selectRolling24hReportItems,
+  selectScheduledReportItems,
 } from './daily-report-window.js';
 
 export {
@@ -684,6 +686,7 @@ export async function runDailyReport(
     notify?: boolean;
     isDelayedRetry?: boolean;
     retryDelayMs?: number;
+    scheduledTriggerHHMM?: string;
   } = {},
 ): Promise<DailyReportResult> {
   const todayStr = getTodayLocalDate();
@@ -696,17 +699,22 @@ export async function runDailyReport(
   const yesterdayStr = getOffsetLocalDate(targetDate, -1);
   const cutoffHHMM = parseDailyReportCutoffHHMM(cfg.dailyReportCron);
 
+  const retryKey = options.scheduledTriggerHHMM
+    ? `${targetDate}@${options.scheduledTriggerHHMM}`
+    : targetDate;
+
   const handleLlmFailure = async (
     stage: 'analyze' | 'daily_report',
     reason: string,
   ): Promise<DailyReportResult> => {
-    const sched = dailyReportRetryManager.schedule(targetDate, retryDelayMs, async () => {
-      console.log(`[retry] 5 小时延迟重试触发：重新执行 ${targetDate} 分析与日报生成...`);
+    const sched = dailyReportRetryManager.schedule(retryKey, retryDelayMs, async () => {
+      console.log(`[retry] 5 小时延迟重试触发：重新执行 ${retryKey} 分析与日报生成...`);
       const retryRes = await runDailyReport(db, {
         date: targetDate,
         notify: options.notify,
         isDelayedRetry: true,
         retryDelayMs,
+        scheduledTriggerHHMM: options.scheduledTriggerHHMM,
       });
       console.log(`[retry] ${targetDate} 延迟重试结果: ${retryRes.message}`);
     });
@@ -808,7 +816,22 @@ export async function runDailyReport(
   let reportItems: TimelineItem[];
   let windowLabel: string | undefined;
 
-  if (isToday) {
+  if (isToday && options.scheduledTriggerHHMM) {
+    const win = resolveScheduledReportWindow(
+      cfg.dailyReportCron,
+      options.scheduledTriggerHHMM,
+      cutoffHHMM,
+    );
+    const selected = selectScheduledReportItems(
+      db.listTimelineItems(yesterdayStr),
+      db.listTimelineItems(targetDate),
+      win,
+    );
+    reportItems = selected.items;
+    if (win.isMultiSlot || selected.yesterdayEveningCount > 0) {
+      windowLabel = win.windowLabel;
+    }
+  } else if (isToday) {
     const rolling = selectRolling24hReportItems(
       db.listTimelineItems(yesterdayStr),
       db.listTimelineItems(targetDate),
@@ -869,7 +892,7 @@ export async function runDailyReport(
   }
 
   // Analysis and daily report succeeded: cancel any pending delayed retry for targetDate
-  dailyReportRetryManager.clearSuccess(targetDate);
+  dailyReportRetryManager.clearSuccess(retryKey);
 
   if (options.notify === false) {
     db.saveDailyReport({

@@ -9,9 +9,10 @@ import {
 } from '../services/pipeline.js';
 import { sendFeishuReviewReminder } from '../integrations/feishu-bot.js';
 import { WEEKLY_STEP_DEFS, getCurrentWeekContext } from '../services/weekly-review.js';
+import { parseDailyReportCronList } from '../services/daily-report-window.js';
 
 let scanTask: ScheduledTask | null = null;
-let dailyTask: ScheduledTask | null = null;
+let dailyTasks: ScheduledTask[] = [];
 let reviewTask: ScheduledTask | null = null;
 
 export function stopCronScheduler(): void {
@@ -20,10 +21,10 @@ export function stopCronScheduler(): void {
     scanTask.stop();
     scanTask = null;
   }
-  if (dailyTask) {
-    dailyTask.stop();
-    dailyTask = null;
+  for (const task of dailyTasks) {
+    task.stop();
   }
+  dailyTasks = [];
   if (reviewTask) {
     reviewTask.stop();
     reviewTask = null;
@@ -69,21 +70,29 @@ export function reloadCronScheduler(db: WorklogDatabase): void {
     console.log('[cron] 定时增量扫描已关闭');
   }
 
-  const dailyCron = cfg.dailyReportCron.trim();
-  if (dailyCron && dailyCron.toLowerCase() !== 'off') {
-    if (!cron.validate(dailyCron)) {
-      console.warn(`[cron] 无效的 DAILY_REPORT_CRON 表达式: "${dailyCron}"`);
-    } else {
-      console.log(`[cron] 已启动每日日报汇报任务 (${dailyCron})`);
-      dailyTask = cron.schedule(dailyCron, async () => {
+  const dailyCronList = parseDailyReportCronList(cfg.dailyReportCron);
+  if (dailyCronList.length > 0) {
+    for (const expr of dailyCronList) {
+      if (!cron.validate(expr)) {
+        console.warn(`[cron] 无效的 DAILY_REPORT_CRON 表达式: "${expr}"`);
+        continue;
+      }
+      console.log(`[cron] 已启动每日日报汇报任务 (${expr})`);
+      const task = cron.schedule(expr, async () => {
         try {
-          console.log('[cron] 检查当天工作日志并生成日报...');
-          const result = await runDailyReport(db, { notify: true });
-          console.log(`[cron] 日报结果: ${result.message}`);
+          const now = new Date();
+          const triggerHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+          console.log(`[cron] 触发定时日报 (${expr} @ ${triggerHHMM})：开始扫描、分析与汇报...`);
+          const result = await runDailyReport(db, {
+            notify: true,
+            scheduledTriggerHHMM: triggerHHMM,
+          });
+          console.log(`[cron] 日报结果 (${triggerHHMM}): ${result.message}`);
         } catch (err) {
-          console.error('[cron] 每日日报任务执行失败:', err);
+          console.error(`[cron] 每日日报任务执行失败 (${expr}):`, err);
         }
       });
+      dailyTasks.push(task);
     }
   } else {
     console.log('[cron] 每日日报定时任务已关闭');
