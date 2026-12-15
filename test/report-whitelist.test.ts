@@ -4,6 +4,7 @@ import {
   DEFAULT_REPORT_WHITELIST,
   classifyWhitelistRule,
   compileWhitelistRule,
+  findMatchingWhitelistRule,
   isProjectAllowedForReport,
   matchWhitelistRules,
   validateWhitelistRules,
@@ -79,5 +80,14 @@ describe('report-whitelist', () => {
 
     const badRaw = validateWhitelistRules(['^(unclosed']);
     assert.equal(badRaw.valid, false);
+  });
+
+  it('returns the first matching whitelist rule or null', () => {
+    const rules = ['team-*', '/^work-.+/i', 'exact-proj'];
+    assert.equal(findMatchingWhitelistRule('team-api', rules), 'team-*');
+    assert.equal(findMatchingWhitelistRule('WORK-CLI', rules), '/^work-.+/i');
+    assert.equal(findMatchingWhitelistRule('exact-proj', rules), 'exact-proj');
+    assert.equal(findMatchingWhitelistRule('personal-app', rules), null);
+    assert.equal(findMatchingWhitelistRule('any-proj', []), null);
   });
 });

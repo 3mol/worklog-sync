@@ -563,6 +563,15 @@ button.btn.sm {
   background: var(--surface-hover);
 }
 
+.dropdown-item:disabled {
+  color: var(--text-dim);
+  cursor: default;
+}
+
+.dropdown-item:disabled:hover {
+  background: transparent;
+}
+
 /* Slim Progress Strip */
 .progress-strip {
   flex-shrink: 0;

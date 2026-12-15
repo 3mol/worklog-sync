@@ -71,6 +71,22 @@ export function validateWhitelistRule(rawRule) {
   }
 }
 
+export function findMatchingWhitelistRule(project, whitelist = []) {
+  const rules = Array.isArray(whitelist)
+    ? whitelist.map((r) => String(r || '').trim()).filter(Boolean)
+    : [];
+  for (const rule of rules) {
+    try {
+      if (compileWhitelistRule(rule).test(project)) {
+        return rule;
+      }
+    } catch {
+      // Ignore invalid rule
+    }
+  }
+  return null;
+}
+
 export function isProjectAllowedForReport(project, whitelist = [], excludeProjects = []) {
   if (Array.isArray(excludeProjects) && excludeProjects.includes(project)) {
     return false;
