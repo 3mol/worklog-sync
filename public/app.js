@@ -87,6 +87,7 @@ function App() {
   const [scanBusy, setScanBusy] = useState(false);
   const [analyzeBusy, setAnalyzeBusy] = useState(false);
   const [reportBusy, setReportBusy] = useState(false);
+  const [bitableReportBusy, setBitableReportBusy] = useState(false);
   const [progress, setProgress] = useState(null);
   const [toast, setToast] = useState(null);
 
@@ -333,6 +334,20 @@ function App() {
     refreshData(activeTab, selectedDate, dateMode);
   }, [activeTab, selectedDate, dateMode]);
 
+  // Keep PC/mobile tabs in sync when switching back to the page
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      if ((activeTab === 'gantt' || activeTab === 'raw') && dateMode !== 'all' && !selectedDate) {
+        return;
+      }
+      loadConfig();
+      refreshData(activeTab, selectedDate, dateMode, selectedVersion);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [activeTab, selectedDate, dateMode, selectedVersion]);
+
   useEffect(() => {
     const strip = dateStripRef.current;
     if (!strip) return;
@@ -463,6 +478,7 @@ function App() {
   }
 
   async function reportSelected() {
+    if (bitableReportBusy) return;
     const ids = timelineItems
       .filter(
         (i) =>
@@ -482,20 +498,36 @@ function App() {
       return;
     }
 
-    const res = await fetch('/api/report', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ids }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      showToast(data.error || '上报失败', true);
-      return;
+    setBitableReportBusy(true);
+    try {
+      const res = await fetch('/api/report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || '上报失败', true);
+        refreshData('gantt', selectedDate, dateMode, selectedVersion);
+        return;
+      }
+
+      const dupTotal = (data.alreadyReportedCount || 0) + (data.deduplicatedCount || 0);
+      if (data.reportedCount === 0 && dupTotal > 0) {
+        showToast(`这 ${dupTotal} 条记录已上报过，已为你刷新最新状态`);
+      } else {
+        const hints = [];
+        if (dupTotal > 0) hints.push(`跳过已上报 ${dupTotal} 条`);
+        if (data.skippedCount > 0) hints.push(`按过滤规则跳过 ${data.skippedCount} 条`);
+        const suffix = hints.length > 0 ? `（${hints.join('，')}）` : '';
+        showToast(`已上报 ${data.reportedCount} 条到飞书多维表格${suffix}`);
+      }
+      refreshData('gantt', selectedDate, dateMode, selectedVersion);
+    } catch {
+      showToast('上报请求失败', true);
+    } finally {
+      setBitableReportBusy(false);
     }
-    const skipHint =
-      data.skippedCount > 0 ? `（已按过滤规则跳过 ${data.skippedCount} 条）` : '';
-    showToast(`已上报 ${data.reportedCount} 条到飞书多维表格${skipHint}`);
-    refreshData('gantt', selectedDate);
   }
 
   async function notifyBot() {
@@ -789,11 +821,11 @@ function App() {
             </button>
             <button
               class="btn success"
-              disabled=${selectedCount === 0}
+              disabled=${selectedCount === 0 || bitableReportBusy}
               onClick=${reportSelected}
             >
               <${IconUpload} />
-              上报多维表
+              ${bitableReportBusy ? '上报中...' : '上报多维表'}
             </button>
           </div>
         </footer>

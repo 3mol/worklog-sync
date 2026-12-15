@@ -1,5 +1,10 @@
 import * as lark from '@larksuiteoapi/node-sdk';
 import type { TimelineItem } from '../db/sqlite.js';
+import {
+  buildBitableDedupKey,
+  extractBitableFieldText,
+  partitionDuplicateReportItems,
+} from '../services/report-dedup.js';
 
 export interface FeishuBitableConfig {
   appId: string;
@@ -10,6 +15,7 @@ export interface FeishuBitableConfig {
 
 export interface BitableReportResult {
   reportedCount: number;
+  deduplicatedCount: number;
   records: Array<{ id: number; feishuRecordId: string | null }>;
 }
 
@@ -551,6 +557,54 @@ export async function ensureWorklogBitableFields(
   return { createdFields, existingFields };
 }
 
+async function listExistingBitableRecordKeys(
+  client: lark.Client,
+  bitableConfig: FeishuBitableConfig,
+  targetDates: ReadonlySet<string>,
+): Promise<Map<string, string | null>> {
+  const existing = new Map<string, string | null>();
+  let pageToken: string | undefined;
+  const MAX_PAGES = 10;
+
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const resp = await client.bitable.appTableRecord.list({
+      path: {
+        app_token: bitableConfig.appToken,
+        table_id: bitableConfig.tableId,
+      },
+      params: {
+        page_size: 500,
+        ...(pageToken ? { page_token: pageToken } : {}),
+      },
+    });
+    if (resp.code !== 0) {
+      break;
+    }
+
+    const rows = resp.data?.items ?? [];
+    for (const row of rows) {
+      const fields = (row.fields ?? {}) as Record<string, unknown>;
+      const date = extractBitableFieldText(fields['日期']);
+      if (!date || !targetDates.has(date)) continue;
+      const timeRange = extractBitableFieldText(fields['时间段']);
+      const project = extractBitableFieldText(fields['项目']);
+      const title = extractBitableFieldText(fields['工作内容']);
+      if (!timeRange || !project || !title) continue;
+      const key = buildBitableDedupKey({ date, timeRange, project, title });
+      if (!existing.has(key)) {
+        existing.set(key, row.record_id ?? null);
+      }
+    }
+
+    if (!resp.data?.has_more || !resp.data?.page_token) {
+      break;
+    }
+    pageToken = resp.data.page_token;
+  }
+
+  return existing;
+}
+
 export async function reportToFeishuBitable(
   items: TimelineItem[],
   bitableConfig: FeishuBitableConfig,
@@ -567,7 +621,7 @@ export async function reportToFeishuBitable(
   }
 
   if (items.length === 0) {
-    return { reportedCount: 0, records: [] };
+    return { reportedCount: 0, deduplicatedCount: 0, records: [] };
   }
 
   const client = new lark.Client({
@@ -575,40 +629,56 @@ export async function reportToFeishuBitable(
     appSecret: bitableConfig.appSecret,
   });
 
-  const recordsPayload = items.map((item) => ({
-    fields: {
-      日期: item.date,
-      时间段: `${item.startTime}-${item.endTime}`,
-      项目: item.project,
-      工作内容: item.title,
-      详细说明: item.summary,
-      分类: item.category,
-      来源工具: item.source,
-    },
-  }));
-
-  const resp = await client.bitable.appTableRecord.batchCreate({
-    path: {
-      app_token: bitableConfig.appToken,
-      table_id: bitableConfig.tableId,
-    },
-    data: {
-      records: recordsPayload,
-    },
-  });
-
-  if (resp.code !== 0) {
-    throw new Error(`飞书多维表格写入失败 (${resp.code}): ${resp.msg ?? 'Unknown error'}`);
+  let existingByKey = new Map<string, string | null>();
+  try {
+    const targetDates = new Set(items.map((it) => it.date));
+    existingByKey = await listExistingBitableRecordKeys(client, bitableConfig, targetDates);
+  } catch (err) {
+    console.warn(
+      `[bitable] 查询多维表格已有记录去重失败，将继续执行上报: ${extractLarkError(err)}`,
+    );
   }
 
-  const createdRecords = resp.data?.records ?? [];
-  const mapped = items.map((item, idx) => ({
-    id: item.id,
-    feishuRecordId: createdRecords[idx]?.record_id ?? null,
-  }));
+  const { toCreate, alreadyInBitable } = partitionDuplicateReportItems(items, existingByKey);
+
+  let createdMapped: Array<{ id: number; feishuRecordId: string | null }> = [];
+  if (toCreate.length > 0) {
+    const recordsPayload = toCreate.map((item) => ({
+      fields: {
+        日期: item.date,
+        时间段: `${item.startTime}-${item.endTime}`,
+        项目: item.project,
+        工作内容: item.title,
+        详细说明: item.summary,
+        分类: item.category,
+        来源工具: item.source,
+      },
+    }));
+
+    const resp = await client.bitable.appTableRecord.batchCreate({
+      path: {
+        app_token: bitableConfig.appToken,
+        table_id: bitableConfig.tableId,
+      },
+      data: {
+        records: recordsPayload,
+      },
+    });
+
+    if (resp.code !== 0) {
+      throw new Error(`飞书多维表格写入失败 (${resp.code}): ${resp.msg ?? 'Unknown error'}`);
+    }
+
+    const createdRecords = resp.data?.records ?? [];
+    createdMapped = toCreate.map((item, idx) => ({
+      id: item.id,
+      feishuRecordId: createdRecords[idx]?.record_id ?? null,
+    }));
+  }
 
   return {
-    reportedCount: mapped.length,
-    records: mapped,
+    reportedCount: createdMapped.length,
+    deduplicatedCount: alreadyInBitable.length,
+    records: [...createdMapped, ...alreadyInBitable],
   };
 }

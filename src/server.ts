@@ -312,22 +312,45 @@ app.delete('/api/timeline/:id', (c) => {
   return c.json({ deleted: ok });
 });
 
+let bitableReportInFlight = false;
+
 app.post('/api/report', async (c) => {
+  if (bitableReportInFlight) {
+    return c.json({ error: '正在上报中，请稍候片刻再试', alreadyReporting: true }, 409);
+  }
+  bitableReportInFlight = true;
   try {
     const body = (await c.req.json().catch(() => ({}))) as { ids?: number[] };
     const ids = Array.isArray(body.ids) ? body.ids.filter((n) => Number.isInteger(n)) : [];
     const excludeProjects = db.getExcludeProjects();
     const reportWhitelist = db.getReportWhitelist();
-    const candidates =
-      ids.length > 0
-        ? db.getItemsByIds(ids).filter((i) => i.status !== 'reported')
-        : db.listSelectedDraftItems();
+
+    let alreadyReportedCount = 0;
+    let candidates;
+    if (ids.length > 0) {
+      const byIds = db.getItemsByIds(ids);
+      alreadyReportedCount = byIds.filter((i) => i.status === 'reported').length;
+      candidates = byIds.filter((i) => i.status !== 'reported');
+    } else {
+      candidates = db.listSelectedDraftItems();
+    }
+
     const items = candidates.filter((i) =>
       isProjectAllowedForReport(i.project, reportWhitelist, excludeProjects),
     );
     const skippedCount = candidates.length - items.length;
 
     if (items.length === 0) {
+      if (alreadyReportedCount > 0 && skippedCount === 0) {
+        return c.json({
+          reportedCount: 0,
+          deduplicatedCount: 0,
+          alreadyReportedCount,
+          skippedCount: 0,
+          records: [],
+          message: `所选 ${alreadyReportedCount} 条记录已上报过，无需重复上报`,
+        });
+      }
       const msg =
         reportWhitelist.length > 0
           ? '没有可上报的待确认记录（已按上报白名单与排除列表过滤）'
@@ -344,10 +367,18 @@ app.post('/api/report', async (c) => {
     });
 
     db.markItemsReported(res.records);
-    return c.json({ reportedCount: res.reportedCount, skippedCount, records: res.records });
+    return c.json({
+      reportedCount: res.reportedCount,
+      deduplicatedCount: res.deduplicatedCount,
+      alreadyReportedCount,
+      skippedCount,
+      records: res.records,
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return c.json({ error: msg }, 500);
+  } finally {
+    bitableReportInFlight = false;
   }
 });
 
