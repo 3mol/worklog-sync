@@ -491,7 +491,7 @@ export function SettingsView({
               <div>
                 <h2 class="settings-section-title">上报过滤</h2>
                 <p class="settings-section-desc">
-                  控制哪些项目允许上报到飞书多维表格。白名单仅作用于多维表格上报，不影响甘特图与耗时统计展示。
+                  全集先按「排除项目」彻底过滤（不展示于甘特图，也不参与耗时统计、日报、周复盘与上报）；甘特图再按「上报白名单」过滤得到飞书多维表格待上报列表，增删白名单会自动同步草稿勾选状态。
                 </p>
               </div>
 
@@ -590,15 +590,11 @@ export function SettingsView({
 
               <div class="settings-subsection-divider"></div>
 
-              <${ToggleRow}
-                title="在甘特图中隐藏已排除项目"
-                desc="开启后，排除列表中的项目不再占用甘特图泳道"
-                checked=${draft.hideExcludedProjects}
-                onChange=${(v) => updateField('hideExcludedProjects', v)}
-              />
-
               <div class="form-field">
-                <label class="form-label">添加排除项目</label>
+                <label class="form-label">
+                  <span>排除项目</span>
+                  <span class="secret-badge">彻底隐藏（甘特图 / 统计 / 日报 / 周复盘 / 上报均排除）</span>
+                </label>
                 <div style="display:flex; gap:8px;">
                   <input
                     type="text"
