@@ -4,24 +4,89 @@ function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
-export function parseDailyReportCutoffHHMM(cronExpr: string, fallback = '18:00'): string {
+export function parseDailyReportCronList(raw: string): string[] {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || trimmed.toLowerCase() === 'off') return [];
+  const parts = trimmed
+    .split(/[;；\n]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && s.toLowerCase() !== 'off');
+  return [...new Set(parts)];
+}
+
+function extractHHMMsFromCron(cronExpr: string): string[] {
   const trimmed = String(cronExpr || '').trim();
-  if (!trimmed || trimmed.toLowerCase() === 'off') return fallback;
+  if (!trimmed || trimmed.toLowerCase() === 'off') return [];
   const parts = trimmed.split(/\s+/);
-  if (parts.length < 2) return fallback;
-  const minute = Number(parts[0]);
-  const hour = Number(parts[1]);
-  if (
-    !Number.isInteger(minute) ||
-    !Number.isInteger(hour) ||
-    minute < 0 ||
-    minute > 59 ||
-    hour < 0 ||
-    hour > 23
-  ) {
-    return fallback;
+  if (parts.length < 2) return [];
+  const minutes = parts[0]
+    .split(',')
+    .map((v) => Number(v))
+    .filter((n) => Number.isInteger(n) && n >= 0 && n <= 59);
+  const hours = parts[1]
+    .split(',')
+    .map((v) => Number(v))
+    .filter((n) => Number.isInteger(n) && n >= 0 && n <= 23);
+  if (minutes.length === 0 || hours.length === 0) return [];
+  const out: string[] = [];
+  for (const h of hours) {
+    for (const m of minutes) {
+      out.push(`${pad2(h)}:${pad2(m)}`);
+    }
   }
-  return `${pad2(hour)}:${pad2(minute)}`;
+  return out;
+}
+
+export function parseDailyReportCronTimes(raw: string): string[] {
+  const exprs = parseDailyReportCronList(raw);
+  const all = exprs.flatMap(extractHHMMsFromCron);
+  return [...new Set(all)].sort((a, b) => a.localeCompare(b));
+}
+
+export function parseDailyReportCutoffHHMM(cronExpr: string, fallback = '18:00'): string {
+  const times = parseDailyReportCronTimes(cronExpr);
+  if (times.length === 0) return fallback;
+  return times[times.length - 1];
+}
+
+export interface ScheduledReportWindow {
+  prevHHMM: string;
+  currentHHMM: string;
+  spansYesterday: boolean;
+  isMultiSlot: boolean;
+  windowLabel: string;
+}
+
+export function resolveScheduledReportWindow(
+  allCronExprs: string,
+  currentTriggerHHMM: string,
+  fallbackPrev = '18:00',
+): ScheduledReportWindow {
+  const times = parseDailyReportCronTimes(allCronExprs);
+  const isMultiSlot = times.length > 1;
+  const earlierSlots = times.filter((t) => t < currentTriggerHHMM);
+
+  if (earlierSlots.length > 0) {
+    const prevHHMM = earlierSlots[earlierSlots.length - 1];
+    return {
+      prevHHMM,
+      currentHHMM: currentTriggerHHMM,
+      spansYesterday: false,
+      isMultiSlot,
+      windowLabel: `今日 ${prevHHMM} ~ ${currentTriggerHHMM}`,
+    };
+  }
+
+  const prevHHMM = times.length > 0 ? times[times.length - 1] : fallbackPrev;
+  return {
+    prevHHMM,
+    currentHHMM: currentTriggerHHMM,
+    spansYesterday: true,
+    isMultiSlot,
+    windowLabel: isMultiSlot
+      ? `昨夜 ${prevHHMM} ~ 今日 ${currentTriggerHHMM}`
+      : `含昨晚 ${prevHHMM} 后`,
+  };
 }
 
 export function getOffsetLocalDate(dateStr: string, offsetDays: number): string {
@@ -68,5 +133,25 @@ export function selectRolling24hReportItems(
   return {
     items: [...yesterdayEvening, ...todayValid],
     yesterdayEveningCount: yesterdayEvening.length,
+  };
+}
+
+export function selectScheduledReportItems(
+  yesterdayItems: TimelineItem[],
+  todayItems: TimelineItem[],
+  window: ScheduledReportWindow,
+): {
+  items: TimelineItem[];
+  yesterdayEveningCount: number;
+} {
+  if (window.spansYesterday) {
+    return selectRolling24hReportItems(yesterdayItems, todayItems, window.prevHHMM);
+  }
+  const todayWindow = todayItems
+    .filter((item) => item.status !== 'ignored' && item.endTime > window.prevHHMM)
+    .sort((a, b) => a.startTime.localeCompare(b.startTime));
+  return {
+    items: todayWindow,
+    yesterdayEveningCount: 0,
   };
 }

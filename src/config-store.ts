@@ -8,6 +8,7 @@ import {
 import type { WorklogDatabase } from './db/sqlite.js';
 import { normalizeAnalyzeConcurrency } from './services/concurrency.js';
 import { validateWhitelistRules } from './services/report-whitelist.js';
+import { parseDailyReportCronList } from './services/daily-report-window.js';
 
 export const SECRET_SETTING_KEYS = [
   'openaiApiKey',
@@ -153,6 +154,23 @@ function validateCronExpr(expr: string, label: string): string {
   return trimmed;
 }
 
+function validateMultiCronExpr(expr: string, label: string): string {
+  const trimmed = expr.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'off') {
+    return trimmed;
+  }
+  const list = parseDailyReportCronList(trimmed);
+  if (list.length === 0) {
+    return 'off';
+  }
+  for (const item of list) {
+    if (!cron.validate(item)) {
+      throw new ConfigValidationError(`${label} Cron 表达式无效: "${item}"`);
+    }
+  }
+  return list.join('; ');
+}
+
 export function updateConfigFromPayload(db: WorklogDatabase, body: unknown) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     throw new ConfigValidationError('Invalid JSON body');
@@ -231,7 +249,7 @@ export function updateConfigFromPayload(db: WorklogDatabase, body: unknown) {
       if (key === 'cronSchedule') {
         val = validateCronExpr(val, '定时增量扫描');
       } else if (key === 'dailyReportCron') {
-        val = validateCronExpr(val, '每日日报');
+        val = validateMultiCronExpr(val, '每日日报');
       } else if (key === 'reviewReminderCron') {
         val = validateCronExpr(val, '每周复盘寄生时间提醒');
       }

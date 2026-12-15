@@ -986,14 +986,31 @@ export function SettingsView({
                   <span class="form-hint">填 off 或留空表示关闭</span>
                 </div>
                 <div class="form-field">
-                  <label class="form-label">每日日报 Cron</label>
-                  <input
-                    type="text"
-                    placeholder="30 18 * * * 或 off"
-                    value=${draft.dailyReportCron}
-                    onInput=${(e) => updateField('dailyReportCron', e.target.value)}
-                  />
-                  <span class="form-hint">默认每天 18:30 自动生成并推送</span>
+                  <label class="form-label">每日日报 Cron（支持多时间点）</label>
+                  <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                    <input
+                      type="text"
+                      style="flex:1; min-width:180px;"
+                      placeholder="0 9 * * *; 30 18 * * * 或 off"
+                      value=${draft.dailyReportCron}
+                      onInput=${(e) => updateField('dailyReportCron', e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      class="btn btn-xs"
+                      onClick=${() => updateField('dailyReportCron', '0 9 * * *; 30 18 * * *')}
+                    >
+                      09:00 + 18:30
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-xs"
+                      onClick=${() => updateField('dailyReportCron', '30 18 * * *')}
+                    >
+                      仅 18:30
+                    </button>
+                  </div>
+                  <span class="form-hint">可用分号 ; 分隔多个 Cron；每次仅汇总上一时间点至今的新增内容，有内容才推送飞书</span>
                 </div>
               </div>
 

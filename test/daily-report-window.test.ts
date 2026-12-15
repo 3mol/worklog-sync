@@ -3,8 +3,12 @@ import { describe, it } from 'node:test';
 import {
   getOffsetLocalDate,
   isRecordCoveredByTimeline,
+  parseDailyReportCronList,
+  parseDailyReportCronTimes,
   parseDailyReportCutoffHHMM,
+  resolveScheduledReportWindow,
   selectRolling24hReportItems,
+  selectScheduledReportItems,
 } from '../src/services/daily-report-window.js';
 import type { TimelineItem } from '../src/db/sqlite.js';
 
@@ -116,5 +120,56 @@ describe('daily-report-window', () => {
       res.items.map((i) => i.title),
       ['eve-1', 'eve-2', 'today-1'],
     );
+  });
+
+  it('parses multiple semicolon/newline-separated cron expressions and sorts trigger times', () => {
+    assert.deepEqual(parseDailyReportCronList('30 18 * * *; 0 9 * * *'), [
+      '30 18 * * *',
+      '0 9 * * *',
+    ]);
+    assert.deepEqual(parseDailyReportCronTimes('30 18 * * *; 0 9 * * *'), ['09:00', '18:30']);
+    assert.deepEqual(parseDailyReportCronTimes('0 9,18 * * *'), ['09:00', '18:00']);
+    assert.deepEqual(parseDailyReportCronList('off'), []);
+  });
+
+  it('computes non-overlapping incremental windows for multi-slot dailyReportCron', () => {
+    const multiCron = '0 9 * * *; 30 18 * * *';
+
+    // 09:00 slot covers yesterday > 18:30 through today morning
+    const morningWin = resolveScheduledReportWindow(multiCron, '09:00');
+    assert.equal(morningWin.spansYesterday, true);
+    assert.equal(morningWin.prevHHMM, '18:30');
+    assert.equal(morningWin.windowLabel, '昨夜 18:30 ~ 今日 09:00');
+
+    // 18:30 slot covers today > 09:00 through 18:30
+    const eveningWin = resolveScheduledReportWindow(multiCron, '18:30');
+    assert.equal(eveningWin.spansYesterday, false);
+    assert.equal(eveningWin.prevHHMM, '09:00');
+    assert.equal(eveningWin.windowLabel, '今日 09:00 ~ 18:30');
+
+    const yesterday = [
+      makeItem({ id: 1, date: '2026-12-15', startTime: '15:00', endTime: '18:30', title: 'y-day' }),
+      makeItem({ id: 2, date: '2026-12-15', startTime: '20:00', endTime: '21:30', title: 'y-night' }),
+    ];
+    const today = [
+      makeItem({ id: 3, date: '2026-12-16', startTime: '08:10', endTime: '08:50', title: 't-early' }),
+      makeItem({ id: 4, date: '2026-12-16', startTime: '10:00', endTime: '11:30', title: 't-work' }),
+    ];
+
+    const morningRes = selectScheduledReportItems(yesterday, today.slice(0, 1), morningWin);
+    assert.deepEqual(
+      morningRes.items.map((i) => i.title),
+      ['y-night', 't-early'],
+    );
+
+    const eveningRes = selectScheduledReportItems(yesterday, today, eveningWin);
+    assert.deepEqual(
+      eveningRes.items.map((i) => i.title),
+      ['t-work'],
+    );
+
+    // When overnight has no new work, morning slot returns empty (no Feishu push)
+    const emptyMorning = selectScheduledReportItems([yesterday[0]], [], morningWin);
+    assert.equal(emptyMorning.items.length, 0);
   });
 });
