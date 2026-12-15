@@ -136,9 +136,15 @@ function App() {
 
     setTimelineItems((prev) =>
       prev.map((it) =>
-        it.status === 'draft' &&
-        !isProjectAllowedForReport(it.project, savedWhitelist, savedEx)
-          ? { ...it, selected: false }
+        it.status === 'draft'
+          ? {
+              ...it,
+              selected: isProjectAllowedForReport(
+                it.project,
+                savedWhitelist,
+                savedEx,
+              ),
+            }
           : it,
       ),
     );
@@ -168,6 +174,10 @@ function App() {
         return false;
       }
       applyConfigResponse(data);
+      if (patch && patch.excludeProjects !== undefined) {
+        setAllocRefreshToken((t) => t + 1);
+        setDatesRefreshToken((t) => t + 1);
+      }
       showToast(successMsg);
       return true;
     } catch {
@@ -535,9 +545,7 @@ function App() {
 
   const kw = keyword.trim().toLowerCase();
   const excludeSet = new Set(excludeProjects);
-  const visibleTimeline = hideExcludedProjects
-    ? timelineItems.filter((i) => !excludeSet.has(i.project))
-    : timelineItems;
+  const visibleTimeline = timelineItems.filter((i) => !excludeSet.has(i.project));
   const filteredTimeline = kw
     ? visibleTimeline.filter((i) =>
         `${i.project} ${i.title} ${i.summary} ${i.category}`.toLowerCase().includes(kw),
@@ -818,7 +826,6 @@ function App() {
       ${ctxMenu &&
       (() => {
         const proj = ctxMenu.project;
-        const isExcluded = excludeSet.has(proj);
         const isExactWhitelisted = reportWhitelist.includes(proj);
         const matchedRule = isExactWhitelisted
           ? proj
@@ -830,56 +837,36 @@ function App() {
             style="left:${ctxMenu.x}px; top:${ctxMenu.y}px;"
             onClick=${(e) => e.stopPropagation()}
           >
-            ${isExcluded
-              ? html`
-                  <button
-                    class="dropdown-item"
-                    onClick=${() => {
-                      saveConfig(
-                        {
-                          excludeProjects: excludeProjects.filter((p) => p !== proj),
-                        },
-                        `已恢复「${proj}」上报`,
-                      );
-                      setCtxMenu(null);
-                    }}
-                  >
-                    <${IconCheck} />
-                    恢复上报「${proj}」
-                  </button>
-                `
-              : html`
-                  <button
-                    class="dropdown-item"
-                    onClick=${() => {
-                      saveConfig(
-                        { excludeProjects: [...excludeProjects, proj] },
-                        `已排除「${proj}」上报`,
-                      );
-                      setCtxMenu(null);
-                    }}
-                  >
-                    <${IconBan} />
-                    排除上报「${proj}」
-                  </button>
-                `}
+            <button
+              class="dropdown-item"
+              onClick=${() => {
+                saveConfig(
+                  { excludeProjects: [...excludeProjects, proj] },
+                  `已排除项目「${proj}」（不再展示于甘特图，也不参与统计、日报与上报）`,
+                );
+                setCtxMenu(null);
+              }}
+            >
+              <${IconBan} />
+              排除项目「${proj}」
+            </button>
             <div class="dropdown-divider"></div>
             ${isExactWhitelisted
               ? html`
                   <button
                     class="dropdown-item"
                     onClick=${() => {
-                      saveConfig(
-                        {
-                          reportWhitelist: reportWhitelist.filter((r) => r !== proj),
-                        },
-                        `已将「${proj}」移出上报白名单`,
-                      );
+                      const nextWhitelist = reportWhitelist.filter((r) => r !== proj);
+                      const msg =
+                        nextWhitelist.length === 0
+                          ? `已将「${proj}」移出白名单（当前白名单为空，默认允许全部非排除项目上报）`
+                          : `已排除「${proj}」上报（已从白名单移出并取消勾选其待上报记录）`;
+                      saveConfig({ reportWhitelist: nextWhitelist }, msg);
                       setCtxMenu(null);
                     }}
                   >
                     <${IconClose} />
-                    移出白名单「${proj}」
+                    排除上报「${proj}」
                   </button>
                 `
               : matchedRule
@@ -887,10 +874,10 @@ function App() {
                     <button
                       class="dropdown-item"
                       disabled
-                      title=${`由白名单规则「${matchedRule}」匹配；如需单独屏蔽请点击上方「排除上报」或在设置中调整规则`}
+                      title=${`由白名单规则「${matchedRule}」匹配；如需取消上报请在「设置 → 上报过滤」中调整该规则`}
                     >
                       <${IconCheck} />
-                      已命中白名单（${matchedRule}）
+                      已由白名单允许上报（${matchedRule}）
                     </button>
                   `
                 : html`
@@ -899,13 +886,13 @@ function App() {
                       onClick=${() => {
                         saveConfig(
                           { reportWhitelist: [...reportWhitelist, proj] },
-                          `已将「${proj}」加入上报白名单`,
+                          `已加入「${proj}」上报（已加入白名单并同步勾选其待上报记录）`,
                         );
                         setCtxMenu(null);
                       }}
                     >
                       <${IconPlus} />
-                      加入白名单「${proj}」
+                      加入上报「${proj}」
                     </button>
                   `}
           </div>
