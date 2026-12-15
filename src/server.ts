@@ -12,6 +12,7 @@ import {
   updateConfigFromPayload,
 } from './config-store.js';
 import { WorklogDatabase } from './db/sqlite.js';
+import { isProjectAllowedForReport } from './services/report-whitelist.js';
 import {
   formatLocalDate,
   getJobStatus,
@@ -315,15 +316,23 @@ app.post('/api/report', async (c) => {
   try {
     const body = (await c.req.json().catch(() => ({}))) as { ids?: number[] };
     const ids = Array.isArray(body.ids) ? body.ids.filter((n) => Number.isInteger(n)) : [];
-    const excludeSet = new Set(db.getExcludeProjects());
-    const items = (
+    const excludeProjects = db.getExcludeProjects();
+    const reportWhitelist = db.getReportWhitelist();
+    const candidates =
       ids.length > 0
         ? db.getItemsByIds(ids).filter((i) => i.status !== 'reported')
-        : db.listSelectedDraftItems()
-    ).filter((i) => !excludeSet.has(i.project));
+        : db.listSelectedDraftItems();
+    const items = candidates.filter((i) =>
+      isProjectAllowedForReport(i.project, reportWhitelist, excludeProjects),
+    );
+    const skippedCount = candidates.length - items.length;
 
     if (items.length === 0) {
-      return c.json({ error: '没有可上报的待确认记录（已排除过滤项目）' }, 400);
+      const msg =
+        reportWhitelist.length > 0
+          ? '没有可上报的待确认记录（已按上报白名单与排除列表过滤）'
+          : '没有可上报的待确认记录（已排除过滤项目）';
+      return c.json({ error: msg }, 400);
     }
 
     const cfg = getRuntimeConfig(db);
@@ -335,7 +344,7 @@ app.post('/api/report', async (c) => {
     });
 
     db.markItemsReported(res.records);
-    return c.json({ reportedCount: res.reportedCount, records: res.records });
+    return c.json({ reportedCount: res.reportedCount, skippedCount, records: res.records });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return c.json({ error: msg }, 500);

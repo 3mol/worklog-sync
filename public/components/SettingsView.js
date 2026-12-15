@@ -3,6 +3,11 @@ import { useEffect, useState } from 'preact/hooks';
 import { BitableCreateModal } from './BitableCreateModal.js';
 import { BitableGrantModal } from './BitableGrantModal.js';
 import { IconClose, IconExternalLink, IconPlus, IconRotate } from '../utils/icons.js';
+import {
+  classifyWhitelistRule,
+  isProjectAllowedForReport,
+  validateWhitelistRule,
+} from '../utils/report-whitelist.js';
 
 const SECTIONS = [
   { id: 'filters', label: '上报过滤' },
@@ -18,6 +23,12 @@ const OPERATION_LABELS = {
   daily_report: '每日日报',
   review_suggest: '周复盘选题',
   review_draft: '周复盘草稿',
+};
+
+const WHITELIST_KIND_LABELS = {
+  exact: '精确',
+  wildcard: '通配',
+  regex: '正则',
 };
 
 function formatTokens(n) {
@@ -45,6 +56,7 @@ function buildDraft(configData) {
   return {
     excludeProjects: [...(configData?.excludeProjects || [])],
     hideExcludedProjects: Boolean(configData?.hideExcludedProjects),
+    reportWhitelist: [...(configData?.reportWhitelist || [])],
     webUiUrl: s.webUiUrl ?? 'http://localhost:3456',
     claudeHistoryPath: s.claudeHistoryPath ?? '~/.claude/history.jsonl',
     claudeProjectsDir: s.claudeProjectsDir ?? '~/.claude/projects',
@@ -146,6 +158,7 @@ export function SettingsView({
   const [draft, setDraft] = useState(() => buildDraft(configData));
   const [clearedSecrets, setClearedSecrets] = useState([]);
   const [newProjectInput, setNewProjectInput] = useState('');
+  const [newWhitelistInput, setNewWhitelistInput] = useState('');
   const [showBitableModal, setShowBitableModal] = useState(false);
   const [showGrantModal, setShowGrantModal] = useState(false);
   const [bitableBusy, setBitableBusy] = useState(false);
@@ -375,6 +388,30 @@ export function SettingsView({
     setNewProjectInput('');
   };
 
+  const addWhitelistRule = (explicitRule) => {
+    const raw = typeof explicitRule === 'string' ? explicitRule : newWhitelistInput;
+    const clean = raw.trim();
+    if (!clean) return;
+    const check = validateWhitelistRule(clean);
+    if (!check.valid) {
+      onToast?.(check.error || '白名单规则格式无效', true);
+      return;
+    }
+    if (!draft.reportWhitelist.includes(clean)) {
+      updateField('reportWhitelist', [...draft.reportWhitelist, clean]);
+    }
+    if (typeof explicitRule !== 'string') {
+      setNewWhitelistInput('');
+    }
+  };
+
+  const removeWhitelistRule = (rule) => {
+    updateField(
+      'reportWhitelist',
+      draft.reportWhitelist.filter((r) => r !== rule),
+    );
+  };
+
   const dirty =
     JSON.stringify(draft) !== JSON.stringify(base) || clearedSecrets.length > 0;
 
@@ -424,6 +461,7 @@ export function SettingsView({
     await onSave({
       excludeProjects: draft.excludeProjects,
       hideExcludedProjects: draft.hideExcludedProjects,
+      reportWhitelist: draft.reportWhitelist,
       settings: settingsPayload,
       clearedSecrets,
     });
@@ -453,9 +491,104 @@ export function SettingsView({
               <div>
                 <h2 class="settings-section-title">上报过滤</h2>
                 <p class="settings-section-desc">
-                  被排除的项目不会自动勾选，并在上报飞书多维表格时跳过。
+                  控制哪些项目允许上报到飞书多维表格。白名单仅作用于多维表格上报，不影响甘特图与耗时统计展示。
                 </p>
               </div>
+
+              <div class="form-field">
+                <label class="form-label">
+                  <span>上报白名单</span>
+                  <span class="secret-badge">
+                    ${draft.reportWhitelist.length === 0
+                      ? '未启用（允许全部非排除项目）'
+                      : `已启用 ${draft.reportWhitelist.length} 条规则`}
+                  </span>
+                </label>
+                <div style="display:flex; gap:8px;">
+                  <input
+                    type="text"
+                    placeholder="输入精确项目名、通配符或正则，如 team-*、/^work-.+/i"
+                    value=${newWhitelistInput}
+                    onInput=${(e) => setNewWhitelistInput(e.target.value)}
+                    onKeyDown=${(e) => {
+                      if (e.key === 'Enter') addWhitelistRule();
+                    }}
+                    style="flex:1;"
+                  />
+                  <button type="button" class="btn" onClick=${() => addWhitelistRule()}>
+                    <${IconPlus} />
+                    添加
+                  </button>
+                </div>
+                <span class="form-hint">
+                  留空表示不限制。配置后，仅匹配白名单且未在下方排除列表中的项目才允许上报飞书多维表格；支持精确匹配（<code>my-app</code>）、通配符（<code>team-*</code>）与正则表达式（<code>^proj-.*</code> 或 <code>/^proj-.+/i</code>）。
+                </span>
+              </div>
+
+              <div class="form-field">
+                <label class="form-label">
+                  <span>当前白名单规则 (${draft.reportWhitelist.length})</span>
+                </label>
+                <div class="chip-list">
+                  ${draft.reportWhitelist.length === 0
+                    ? html`<span class="form-hint">暂无白名单规则（默认允许上报所有非排除项目）</span>`
+                    : draft.reportWhitelist.map((rule) => {
+                        const kind = classifyWhitelistRule(rule);
+                        return html`
+                          <span class="whitelist-chip" key=${rule}>
+                            <span class="rule-kind-tag">${WHITELIST_KIND_LABELS[kind]}</span>
+                            <span>${rule}</span>
+                            <button
+                              type="button"
+                              title="移出"
+                              onClick=${() => removeWhitelistRule(rule)}
+                            >
+                              <${IconClose} />
+                            </button>
+                          </span>
+                        `;
+                      })}
+                </div>
+              </div>
+
+              ${knownProjects.length > 0 &&
+              draft.reportWhitelist.length > 0 &&
+              html`
+                <div class="form-field">
+                  <label class="form-label">
+                    <span>
+                      已扫描项目白名单预览（${knownProjects.filter((p) =>
+                        isProjectAllowedForReport(p, draft.reportWhitelist, draft.excludeProjects),
+                      ).length}
+                      / ${knownProjects.length} 个允许上报，点击未匹配项可快速加入）
+                    </span>
+                  </label>
+                  <div class="chip-list">
+                    ${knownProjects.map((p) => {
+                      const allowed = isProjectAllowedForReport(
+                        p,
+                        draft.reportWhitelist,
+                        draft.excludeProjects,
+                      );
+                      return html`
+                        <button
+                          key=${p}
+                          type="button"
+                          class="project-pick-chip ${allowed ? 'whitelisted' : ''}"
+                          title=${allowed ? '允许上报到飞书多维表格' : '点击将该精确项目名加入白名单'}
+                          onClick=${() => {
+                            if (!allowed) addWhitelistRule(p);
+                          }}
+                        >
+                          <span>${p}</span>
+                        </button>
+                      `;
+                    })}
+                  </div>
+                </div>
+              `}
+
+              <div class="settings-subsection-divider"></div>
 
               <${ToggleRow}
                 title="在甘特图中隐藏已排除项目"

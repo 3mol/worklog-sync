@@ -5,6 +5,7 @@ import { RawStreamView } from './components/RawStreamView.js';
 import { HistoryReportsView } from './components/HistoryReportsView.js';
 import { WeeklyReviewView } from './components/WeeklyReviewView.js';
 import { SettingsView } from './components/SettingsView.js';
+import { isProjectAllowedForReport } from './utils/report-whitelist.js';
 import { ItemInspectorModal } from './components/ItemInspectorModal.js';
 import { RangeActionModal } from './components/RangeActionModal.js';
 import { UnifiedDateBar, getWeekDatesFor } from './components/UnifiedDateBar.js';
@@ -65,6 +66,7 @@ function App() {
   const [configData, setConfigData] = useState(null);
   const [excludeProjects, setExcludeProjects] = useState([]);
   const [hideExcludedProjects, setHideExcludedProjects] = useState(false);
+  const [reportWhitelist, setReportWhitelist] = useState([]);
   const [savingConfig, setSavingConfig] = useState(false);
   const [ctxMenu, setCtxMenu] = useState(null);
   const [rangeModal, setRangeModal] = useState(null);
@@ -121,14 +123,16 @@ function App() {
     if (!data) return;
     setConfigData(data);
     const savedEx = data.excludeProjects || [];
+    const savedWhitelist = data.reportWhitelist || [];
     setExcludeProjects(savedEx);
     setHideExcludedProjects(Boolean(data.hideExcludedProjects));
+    setReportWhitelist(savedWhitelist);
     if (data.health) setHealth(data.health);
 
-    const exSet = new Set(savedEx);
     setTimelineItems((prev) =>
       prev.map((it) =>
-        exSet.has(it.project) && it.status === 'draft'
+        it.status === 'draft' &&
+        !isProjectAllowedForReport(it.project, savedWhitelist, savedEx)
           ? { ...it, selected: false }
           : it,
       ),
@@ -444,13 +448,22 @@ function App() {
   }
 
   async function reportSelected() {
-    const exSet = new Set(excludeProjects);
     const ids = timelineItems
-      .filter((i) => i.selected && i.status === 'draft' && !exSet.has(i.project))
+      .filter(
+        (i) =>
+          i.selected &&
+          i.status === 'draft' &&
+          isProjectAllowedForReport(i.project, reportWhitelist, excludeProjects),
+      )
       .map((i) => i.id);
 
     if (ids.length === 0) {
-      showToast('当前没有已勾选的待上报节点', true);
+      showToast(
+        reportWhitelist.length > 0
+          ? '当前没有符合上报白名单的已勾选节点'
+          : '当前没有已勾选的待上报节点',
+        true,
+      );
       return;
     }
 
@@ -464,7 +477,9 @@ function App() {
       showToast(data.error || '上报失败', true);
       return;
     }
-    showToast(`已上报 ${data.reportedCount} 条到飞书多维表格`);
+    const skipHint =
+      data.skippedCount > 0 ? `（已按过滤规则跳过 ${data.skippedCount} 条）` : '';
+    showToast(`已上报 ${data.reportedCount} 条到飞书多维表格${skipHint}`);
     refreshData('gantt', selectedDate);
   }
 
@@ -530,7 +545,10 @@ function App() {
     : rawItems;
 
   const selectedCount = timelineItems.filter(
-    (i) => i.selected && i.status === 'draft' && !excludeSet.has(i.project),
+    (i) =>
+      i.selected &&
+      i.status === 'draft' &&
+      isProjectAllowedForReport(i.project, reportWhitelist, excludeProjects),
   ).length;
   const inspectedItem = timelineItems.find((i) => i.id === selectedGanttId) || null;
 
