@@ -3,6 +3,11 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { RawAppSettings } from '../config.js';
 import {
+  DEFAULT_REPORT_WHITELIST,
+  isProjectAllowedForReport,
+  normalizeWhitelistRules,
+} from '../services/report-whitelist.js';
+import {
   WEEKLY_STEP_DEFS,
   resolveAutoStepStatus,
   type ReviewFinalOutputType,
@@ -408,6 +413,47 @@ export class WorklogDatabase {
     `);
     stmt.run('hide_excluded_projects', hide ? 'true' : 'false');
     return hide;
+  }
+
+  getReportWhitelist(): string[] {
+    const stmt = this.db.prepare('SELECT value FROM kv_state WHERE key = ?');
+    const row = stmt.get('report_whitelist') as { value: string } | undefined;
+    if (!row) return [...DEFAULT_REPORT_WHITELIST];
+    try {
+      const parsed = JSON.parse(row.value);
+      return Array.isArray(parsed)
+        ? normalizeWhitelistRules(parsed.filter((x): x is string => typeof x === 'string'))
+        : [...DEFAULT_REPORT_WHITELIST];
+    } catch {
+      return [...DEFAULT_REPORT_WHITELIST];
+    }
+  }
+
+  setReportWhitelist(rules: string[]): string[] {
+    const cleaned = normalizeWhitelistRules(rules);
+    const stmt = this.db.prepare(`
+      INSERT INTO kv_state (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `);
+    stmt.run('report_whitelist', JSON.stringify(cleaned));
+
+    if (cleaned.length > 0) {
+      const rows = this.db
+        .prepare("SELECT DISTINCT project FROM timeline_items WHERE status = 'draft' AND selected = 1")
+        .all() as Array<{ project: string }>;
+      const blocked = rows
+        .map((r) => r.project)
+        .filter((p) => !isProjectAllowedForReport(p, cleaned));
+      if (blocked.length > 0) {
+        const placeholders = blocked.map(() => '?').join(',');
+        this.db
+          .prepare(
+            `UPDATE timeline_items SET selected = 0 WHERE status = 'draft' AND project IN (${placeholders})`,
+          )
+          .run(...blocked);
+      }
+    }
+    return cleaned;
   }
 
   getRawSettingsOverrides(): Partial<RawAppSettings> {

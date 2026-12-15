@@ -7,6 +7,7 @@ import {
 } from './config.js';
 import type { WorklogDatabase } from './db/sqlite.js';
 import { normalizeAnalyzeConcurrency } from './services/concurrency.js';
+import { validateWhitelistRules } from './services/report-whitelist.js';
 
 export const SECRET_SETTING_KEYS = [
   'openaiApiKey',
@@ -133,6 +134,7 @@ export function getPublicConfigResponse(db: WorklogDatabase) {
   return {
     excludeProjects: db.getExcludeProjects(),
     hideExcludedProjects: db.getHideExcludedProjects(),
+    reportWhitelist: db.getReportWhitelist(),
     knownProjects: db.listKnownProjects(),
     settings: publicSettings,
     secrets,
@@ -159,6 +161,7 @@ export function updateConfigFromPayload(db: WorklogDatabase, body: unknown) {
   const payload = body as {
     excludeProjects?: unknown;
     hideExcludedProjects?: unknown;
+    reportWhitelist?: unknown;
     settings?: unknown;
     clearedSecrets?: unknown;
   };
@@ -177,6 +180,19 @@ export function updateConfigFromPayload(db: WorklogDatabase, body: unknown) {
       throw new ConfigValidationError('hideExcludedProjects must be a boolean');
     }
     db.setHideExcludedProjects(payload.hideExcludedProjects);
+  }
+
+  if (payload.reportWhitelist !== undefined) {
+    if (!Array.isArray(payload.reportWhitelist)) {
+      throw new ConfigValidationError('reportWhitelist must be an array of strings');
+    }
+    const validation = validateWhitelistRules(
+      payload.reportWhitelist.filter((x): x is string => typeof x === 'string'),
+    );
+    if (!validation.valid) {
+      throw new ConfigValidationError(validation.error);
+    }
+    db.setReportWhitelist(validation.rules);
   }
 
   const beforeRaw = getEffectiveRawSettings(db);

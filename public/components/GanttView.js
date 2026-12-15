@@ -8,6 +8,7 @@ import {
   timeToMinutes,
 } from '../utils/format.js';
 import { IconCheck, IconPalette, IconSearch } from '../utils/icons.js';
+import { isProjectAllowedForReport } from '../utils/report-whitelist.js';
 
 function DayGanttCard({
   date,
@@ -16,6 +17,8 @@ function DayGanttCard({
   selectedId,
   onSelectId,
   excludeSet,
+  excludeProjects,
+  reportWhitelist,
   onContextMenuProject,
   singleDayMode,
 }) {
@@ -116,7 +119,13 @@ function DayGanttCard({
             </div>
             ${Array.from(lanes.entries()).map(([proj, laneItems]) => {
               const isExcluded = excludeSet.has(proj);
-              const hasPending = !isExcluded && laneItems.some((it) => it.status === 'draft');
+              const isReportable = isProjectAllowedForReport(
+                proj,
+                reportWhitelist,
+                excludeProjects,
+              );
+              const hasPending =
+                isReportable && laneItems.some((it) => it.status === 'draft');
               const rowEnds = [];
               const placed = laneItems.map((it) => {
                 const s = timeToMinutes(it.startTime);
@@ -221,6 +230,7 @@ export function GanttView({
   selectedId,
   onSelectId,
   excludeProjects,
+  reportWhitelist = [],
   onContextMenuProject,
   onAnalyzeDate,
   onScan7d,
@@ -287,6 +297,8 @@ export function GanttView({
               selectedId=${selectedId}
               onSelectId=${onSelectId}
               excludeSet=${excludeSet}
+              excludeProjects=${excludeProjects}
+              reportWhitelist=${reportWhitelist}
               onContextMenuProject=${onContextMenuProject}
               singleDayMode=${singleDayMode}
             />

@@ -1,4 +1,5 @@
 import { getRuntimeConfig } from '../config-store.js';
+import { isProjectAllowedForReport } from './report-whitelist.js';
 import { WorklogDatabase, type RawActivityRecord, type TimelineItem } from '../db/sqlite.js';
 import {
   ClaudeCodeScanner,
@@ -384,7 +385,8 @@ export async function runAnalyzeBlocks(
   const activeDates = new Set<string>();
   const failedDays: string[] = [];
   let lastError: string | null = null;
-  const excludeSet = new Set(db.getExcludeProjects());
+  const excludeProjects = db.getExcludeProjects();
+  const reportWhitelist = db.getReportWhitelist();
   const llmConfigured = Boolean(cfg.openaiApiKey);
 
   const perDayInserted = await runWithConcurrency(
@@ -435,7 +437,9 @@ export async function runAnalyzeBlocks(
         }
 
         const adjusted = summarized.map((item) =>
-          excludeSet.has(item.project) ? { ...item, selected: false } : item,
+          !isProjectAllowedForReport(item.project, reportWhitelist, excludeProjects)
+            ? { ...item, selected: false }
+            : item,
         );
         if (adjusted.length === 0) {
           return [] as TimelineItem[];
