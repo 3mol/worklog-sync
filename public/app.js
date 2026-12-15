@@ -721,6 +721,7 @@ function App() {
             refreshData('gantt', selectedDate, dateMode, v);
           }}
           excludeProjects=${excludeProjects}
+          reportWhitelist=${reportWhitelist}
           onContextMenuProject=${(project, x, y) => setCtxMenu({ project, x, y })}
           onAnalyzeDate=${(d) =>
             triggerAnalyze({ startDate: d, endDate: d, force: false })}
