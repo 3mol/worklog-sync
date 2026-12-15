@@ -825,6 +825,11 @@ export async function runDailyReport(
       .sort((a, b) => a.startTime.localeCompare(b.startTime));
   }
 
+  const excludeSet = new Set(db.getExcludeProjects());
+  if (excludeSet.size > 0) {
+    reportItems = reportItems.filter((item) => !excludeSet.has(item.project));
+  }
+
   if (reportItems.length === 0) {
     return {
       date: targetDate,

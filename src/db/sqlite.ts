@@ -381,6 +381,43 @@ export class WorklogDatabase {
     }
   }
 
+  private syncDraftSelections(
+    reportWhitelist: string[] = this.getReportWhitelist(),
+    excludeProjects: string[] = this.getExcludeProjects(),
+  ): void {
+    const rows = this.db
+      .prepare("SELECT DISTINCT project FROM timeline_items WHERE status = 'draft'")
+      .all() as Array<{ project: string }>;
+    if (rows.length === 0) return;
+
+    const allowed: string[] = [];
+    const blocked: string[] = [];
+    for (const r of rows) {
+      if (isProjectAllowedForReport(r.project, reportWhitelist, excludeProjects)) {
+        allowed.push(r.project);
+      } else {
+        blocked.push(r.project);
+      }
+    }
+
+    if (allowed.length > 0) {
+      const placeholders = allowed.map(() => '?').join(',');
+      this.db
+        .prepare(
+          `UPDATE timeline_items SET selected = 1 WHERE status = 'draft' AND project IN (${placeholders})`,
+        )
+        .run(...allowed);
+    }
+    if (blocked.length > 0) {
+      const placeholders = blocked.map(() => '?').join(',');
+      this.db
+        .prepare(
+          `UPDATE timeline_items SET selected = 0 WHERE status = 'draft' AND project IN (${placeholders})`,
+        )
+        .run(...blocked);
+    }
+  }
+
   setExcludeProjects(projects: string[]): string[] {
     const cleaned = [...new Set(projects.map((p) => p.trim()).filter(Boolean))];
     const stmt = this.db.prepare(`
@@ -389,14 +426,7 @@ export class WorklogDatabase {
     `);
     stmt.run('exclude_projects', JSON.stringify(cleaned));
 
-    if (cleaned.length > 0) {
-      const placeholders = cleaned.map(() => '?').join(',');
-      this.db
-        .prepare(
-          `UPDATE timeline_items SET selected = 0 WHERE status = 'draft' AND project IN (${placeholders})`,
-        )
-        .run(...cleaned);
-    }
+    this.syncDraftSelections(this.getReportWhitelist(), cleaned);
     return cleaned;
   }
 
@@ -437,22 +467,7 @@ export class WorklogDatabase {
     `);
     stmt.run('report_whitelist', JSON.stringify(cleaned));
 
-    if (cleaned.length > 0) {
-      const rows = this.db
-        .prepare("SELECT DISTINCT project FROM timeline_items WHERE status = 'draft' AND selected = 1")
-        .all() as Array<{ project: string }>;
-      const blocked = rows
-        .map((r) => r.project)
-        .filter((p) => !isProjectAllowedForReport(p, cleaned));
-      if (blocked.length > 0) {
-        const placeholders = blocked.map(() => '?').join(',');
-        this.db
-          .prepare(
-            `UPDATE timeline_items SET selected = 0 WHERE status = 'draft' AND project IN (${placeholders})`,
-          )
-          .run(...blocked);
-      }
-    }
+    this.syncDraftSelections(cleaned, this.getExcludeProjects());
     return cleaned;
   }
 
