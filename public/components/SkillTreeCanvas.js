@@ -2,33 +2,53 @@ import { html } from 'htm/preact';
 import { useState } from 'preact/hooks';
 import { formatMinutesShort } from './DonutChart.js';
 
-const BRANCH_ANCHORS = {
-  frontend: { x: 250, y: 122, startDeg: -165, endDeg: -65 },
-  ai_engineering: { x: 610, y: 122, startDeg: -115, endDeg: -15 },
-  backend: { x: 218, y: 260, startDeg: 130, endDeg: 230 },
-  architecture: { x: 642, y: 260, startDeg: -50, endDeg: 50 },
-  data: { x: 250, y: 398, startDeg: 65, endDeg: 165 },
-  devops: { x: 610, y: 398, startDeg: 15, endDeg: 115 },
-};
+const LEFT_DOMAINS = ['frontend', 'backend', 'data'];
+const RIGHT_DOMAINS = ['ai_engineering', 'architecture', 'devops'];
 
-function computeLeafCoords(hub, count, radius = 76) {
-  if (count <= 0) return [];
-  if (count === 1) {
-    const mid = ((hub.startDeg + hub.endDeg) / 2) * (Math.PI / 180);
-    return [{ x: hub.x + Math.cos(mid) * radius, y: hub.y + Math.sin(mid) * radius, angle: mid }];
-  }
-  const coords = [];
-  for (let i = 0; i < count; i += 1) {
-    const t = i / (count - 1);
-    const deg = hub.startDeg + t * (hub.endDeg - hub.startDeg);
-    const rad = deg * (Math.PI / 180);
-    coords.push({
-      x: hub.x + Math.cos(rad) * radius,
-      y: hub.y + Math.sin(rad) * radius,
-      angle: rad,
+const ROW_HEIGHT = 32;
+const BRANCH_GAP = 22;
+const PAD_Y = 24;
+const MAX_LEAVES_PER_BRANCH = 7;
+
+function truncateLabel(name, maxLen = 15) {
+  const s = String(name || '');
+  return s.length > maxLen ? `${s.slice(0, maxLen - 1)}…` : s;
+}
+
+function layoutSideBranches(branches, domainKeys) {
+  const branchMap = new Map((branches || []).map((b) => [b.key, b]));
+  const items = [];
+  let cursorY = 0;
+
+  for (const key of domainKeys) {
+    const branch = branchMap.get(key);
+    if (!branch) continue;
+    const visibleNodes = (branch.nodes || []).slice(0, MAX_LEAVES_PER_BRANCH);
+    const rows = Math.max(1, visibleNodes.length);
+    const blockHeight = Math.max(52, rows * ROW_HEIGHT + 12);
+    const hubY = cursorY + blockHeight / 2;
+
+    const leaves = visibleNodes.map((node, idx) => {
+      const leafY =
+        visibleNodes.length === 1
+          ? hubY
+          : cursorY + 6 + (idx + 0.5) * ROW_HEIGHT;
+      return { node, y: leafY };
     });
+
+    items.push({
+      branch,
+      hubY,
+      blockHeight,
+      leaves,
+      extraCount: Math.max(0, (branch.nodes || []).length - visibleNodes.length),
+    });
+
+    cursorY += blockHeight + BRANCH_GAP;
   }
-  return coords;
+
+  const totalHeight = items.length > 0 ? cursorY - BRANCH_GAP : 0;
+  return { items, totalHeight };
 }
 
 export function SkillTreeCanvas({
@@ -43,14 +63,205 @@ export function SkillTreeCanvas({
 }) {
   const [hoverDomain, setHoverDomain] = useState(null);
   const newSlugSet = new Set(newSkillSlugs);
-  const cx = 430;
-  const cy = 260;
+
+  const svgWidth = 920;
+  const cx = 460;
+  const leftHubX = 292;
+  const rightHubX = 628;
+  const hubW = 114;
+  const hubH = 30;
+  const leftLeafX = 194;
+  const rightLeafX = 726;
+
+  const leftLayout = layoutSideBranches(branches, LEFT_DOMAINS);
+  const rightLayout = layoutSideBranches(branches, RIGHT_DOMAINS);
+  const contentHeight = Math.max(leftLayout.totalHeight, rightLayout.totalHeight);
+  const svgHeight = Math.max(380, contentHeight + PAD_Y * 2);
+  const cy = svgHeight / 2;
+
+  const leftOffsetY = (svgHeight - leftLayout.totalHeight) / 2;
+  const rightOffsetY = (svgHeight - rightLayout.totalHeight) / 2;
 
   const focusDomain = hoverDomain || (activeDomain !== 'all' ? activeDomain : null);
   const activeBranch =
     activeDomain !== 'all'
-      ? branches.find((b) => b.key === activeDomain)
+      ? (branches || []).find((b) => b.key === activeDomain)
       : null;
+
+  const renderSide = (layout, offsetY, side) => {
+    const isLeft = side === 'left';
+    const hubX = isLeft ? leftHubX : rightHubX;
+    const leafX = isLeft ? leftLeafX : rightLeafX;
+    const hubInnerX = isLeft ? hubX + hubW / 2 : hubX - hubW / 2;
+    const hubOuterX = isLeft ? hubX - hubW / 2 : hubX + hubW / 2;
+    const trunkAttachX = isLeft ? cx - 42 : cx + 42;
+
+    return layout.items.map(({ branch, hubY: rawHubY, leaves, extraCount }) => {
+      const hubY = rawHubY + offsetY;
+      const isDimmed = focusDomain && focusDomain !== branch.key;
+      const isDomainActive = activeDomain === branch.key;
+      const strokeW =
+        branch.nodeCount > 0 ? Math.max(2, Math.min(6.5, 1.8 + branch.ratio * 12)) : 1.5;
+
+      const midTrunkX = (trunkAttachX + hubInnerX) / 2;
+      const trunkPath = `M ${trunkAttachX} ${cy} C ${midTrunkX} ${cy}, ${midTrunkX} ${hubY}, ${hubInnerX} ${hubY}`;
+
+      return html`
+        <g
+          key=${branch.key}
+          class="tree-branch-group ${isDimmed ? 'dimmed' : ''}"
+          onMouseEnter=${() => setHoverDomain(branch.key)}
+          onMouseLeave=${() => setHoverDomain(null)}
+        >
+          <path
+            d=${trunkPath}
+            fill="none"
+            stroke=${branch.color}
+            stroke-width=${strokeW}
+            stroke-opacity=${branch.nodeCount > 0 ? 0.55 : 0.18}
+            stroke-linecap="round"
+          />
+
+          ${leaves.map(({ node, y: rawLeafY }) => {
+            const leafY = rawLeafY + offsetY;
+            const leafR = 7 + node.level * 1.25;
+            const isSelected = selectedSlug === node.slug;
+            const isNew = newSlugSet.has(node.slug);
+            const leafMidX = (hubOuterX + leafX) / 2;
+            const leafPath = `M ${hubOuterX} ${hubY} C ${leafMidX} ${hubY}, ${leafMidX} ${leafY}, ${leafX} ${leafY}`;
+            const labelX = isLeft ? leafX - 18 : leafX + 18;
+            const labelAnchor = isLeft ? 'end' : 'start';
+
+            return html`
+              <g
+                key=${node.slug}
+                class="tree-leaf-node ${isSelected ? 'selected' : ''}"
+                style="cursor:pointer;"
+                onClick=${(e) => {
+                  e.stopPropagation();
+                  onSelectSkill(node.slug);
+                }}
+              >
+                <path
+                  d=${leafPath}
+                  fill="none"
+                  stroke=${branch.color}
+                  stroke-width=${isSelected ? 2.2 : 1.35}
+                  stroke-opacity=${isSelected ? 0.88 : 0.42}
+                />
+                ${isSelected &&
+                html`
+                  <circle
+                    cx=${leafX}
+                    cy=${leafY}
+                    r=${leafR + 4.5}
+                    fill="none"
+                    stroke=${branch.color}
+                    stroke-width="1.8"
+                    stroke-dasharray="3 2"
+                  />
+                `}
+                <circle
+                  cx=${leafX}
+                  cy=${leafY}
+                  r=${leafR}
+                  fill="var(--surface)"
+                  stroke=${branch.color}
+                  stroke-width=${isSelected ? 2.6 : 1.8}
+                />
+                <circle
+                  cx=${leafX}
+                  cy=${leafY}
+                  r=${Math.max(3, leafR - 3.5)}
+                  fill=${branch.color}
+                  fill-opacity=${0.2 + node.level * 0.14}
+                />
+                <text
+                  x=${leafX}
+                  y=${leafY + 3.5}
+                  text-anchor="middle"
+                  class="tree-leaf-lvl"
+                >
+                  ${node.level}
+                </text>
+                ${isNew &&
+                html`
+                  <circle
+                    cx=${leafX + (isLeft ? -leafR * 0.72 : leafR * 0.72)}
+                    cy=${leafY - leafR * 0.72}
+                    r="3.8"
+                    fill="var(--green)"
+                    stroke="var(--surface)"
+                    stroke-width="1.4"
+                  />
+                `}
+                <text
+                  x=${labelX}
+                  y=${leafY + 4}
+                  text-anchor=${labelAnchor}
+                  class="tree-leaf-label ${isSelected ? 'selected' : ''}"
+                >
+                  ${truncateLabel(node.name)}
+                </text>
+                <title>
+                  ${node.name} · Lv.${node.level} · ${formatMinutesShort(node.totalMinutes)} (${node.evidenceCount} 次实践)
+                </title>
+              </g>
+            `;
+          })}
+
+          <g
+            style="cursor:pointer;"
+            onClick=${() => onSelectDomain(isDomainActive ? 'all' : branch.key)}
+          >
+            <rect
+              x=${hubX - hubW / 2}
+              y=${hubY - hubH / 2}
+              width=${hubW}
+              height=${hubH}
+              rx="15"
+              fill="var(--surface)"
+              stroke=${branch.color}
+              stroke-width=${isDomainActive ? 2.6 : 1.7}
+            />
+            <circle
+              cx=${hubX - hubW / 2 + 15}
+              cy=${hubY}
+              r="4"
+              fill=${branch.color}
+            />
+            <text
+              x=${hubX - hubW / 2 + 25}
+              y=${hubY + 4}
+              text-anchor="start"
+              class="tree-hub-title"
+            >
+              ${branch.shortLabel}
+            </text>
+            <text
+              x=${hubX + hubW / 2 - 11}
+              y=${hubY + 3.5}
+              text-anchor="end"
+              class="tree-hub-sub"
+            >
+              ${branch.nodeCount > 0 ? `${Math.round(branch.ratio * 100)}%` : '0%'}
+            </text>
+            ${extraCount > 0 &&
+            html`
+              <text
+                x=${hubX}
+                y=${hubY + hubH / 2 + 13}
+                text-anchor="middle"
+                class="tree-hub-extra"
+              >
+                +${extraCount} 项（点击展开）
+              </text>
+            `}
+          </g>
+        </g>
+      `;
+    });
+  };
 
   return html`
     <div class="skill-tree-card">
@@ -58,7 +269,7 @@ export function SkillTreeCanvas({
         <div>
           <span class="periodic-section-title">个人技能树 🌳</span>
           <span class="view-meta" style="margin-left:8px;">
-            点击任意技能节点查看能力注记与工作证据溯源
+            点击技能节点查看能力注记与工作证据溯源
           </span>
         </div>
         <div class="domain-filter-pills">
@@ -69,7 +280,7 @@ export function SkillTreeCanvas({
           >
             全部 (${totalSkills})
           </button>
-          ${branches.map(
+          ${(branches || []).map(
             (b) => html`
               <button
                 key=${b.key}
@@ -91,157 +302,12 @@ export function SkillTreeCanvas({
       <div class="skill-tree-svg-wrap">
         <svg
           class="skill-tree-svg"
-          viewBox="0 0 860 520"
+          viewBox="0 0 ${svgWidth} ${svgHeight}"
           role="img"
           aria-label="个人技术画像技能树"
         >
-          ${branches.map((branch) => {
-            const hub = BRANCH_ANCHORS[branch.key];
-            if (!hub) return null;
-            const isDimmed = focusDomain && focusDomain !== branch.key;
-            const strokeW = branch.nodeCount > 0 ? Math.max(2.2, Math.min(7.5, 2 + branch.ratio * 14)) : 1.5;
-            const midX = (cx + hub.x) / 2;
-            const pathD = `M ${cx} ${cy} C ${midX} ${cy}, ${midX} ${hub.y}, ${hub.x} ${hub.y}`;
-            const topLeaves = branch.nodes.slice(0, 6);
-            const coords = computeLeafCoords(hub, topLeaves.length, 76);
-
-            return html`
-              <g
-                key=${branch.key}
-                class="tree-branch-group ${isDimmed ? 'dimmed' : ''}"
-                onMouseEnter=${() => setHoverDomain(branch.key)}
-                onMouseLeave=${() => setHoverDomain(null)}
-              >
-                <path
-                  d=${pathD}
-                  fill="none"
-                  stroke=${branch.color}
-                  stroke-width=${strokeW}
-                  stroke-opacity=${branch.nodeCount > 0 ? 0.52 : 0.18}
-                  stroke-linecap="round"
-                />
-
-                ${topLeaves.map((node, idx) => {
-                  const pos = coords[idx];
-                  const leafR = 8 + node.level * 2.2;
-                  const isSelected = selectedSlug === node.slug;
-                  const isNew = newSlugSet.has(node.slug);
-                  const isLeft = pos.x < cx;
-                  const labelX = isLeft ? pos.x - leafR - 6 : pos.x + leafR + 6;
-                  const labelAnchor = isLeft ? 'end' : 'start';
-
-                  return html`
-                    <g
-                      key=${node.slug}
-                      class="tree-leaf-node ${isSelected ? 'selected' : ''}"
-                      style="cursor:pointer;"
-                      onClick=${(e) => {
-                        e.stopPropagation();
-                        onSelectSkill(node.slug);
-                      }}
-                    >
-                      <line
-                        x1=${hub.x}
-                        y1=${hub.y}
-                        x2=${pos.x}
-                        y2=${pos.y}
-                        stroke=${branch.color}
-                        stroke-width=${isSelected ? 2.4 : 1.4}
-                        stroke-opacity=${isSelected ? 0.85 : 0.38}
-                      />
-                      ${isSelected &&
-                      html`
-                        <circle
-                          cx=${pos.x}
-                          cy=${pos.y}
-                          r=${leafR + 5}
-                          fill="none"
-                          stroke=${branch.color}
-                          stroke-width="2"
-                          stroke-dasharray="3 2"
-                        />
-                      `}
-                      <circle
-                        cx=${pos.x}
-                        cy=${pos.y}
-                        r=${leafR}
-                        fill="var(--surface)"
-                        stroke=${branch.color}
-                        stroke-width=${isSelected ? 2.8 : 2}
-                      />
-                      <circle
-                        cx=${pos.x}
-                        cy=${pos.y}
-                        r=${Math.max(3, leafR - 4.5)}
-                        fill=${branch.color}
-                        fill-opacity=${0.2 + node.level * 0.14}
-                      />
-                      <text
-                        x=${pos.x}
-                        y=${pos.y + 3.5}
-                        text-anchor="middle"
-                        class="tree-leaf-lvl"
-                      >
-                        ${node.level}
-                      </text>
-                      ${isNew &&
-                      html`
-                        <circle
-                          cx=${pos.x + leafR * 0.72}
-                          cy=${pos.y - leafR * 0.72}
-                          r="4"
-                          fill="var(--green)"
-                          stroke="var(--surface)"
-                          stroke-width="1.5"
-                        />
-                      `}
-                      <text
-                        x=${labelX}
-                        y=${pos.y + 4}
-                        text-anchor=${labelAnchor}
-                        class="tree-leaf-label ${isSelected ? 'selected' : ''}"
-                      >
-                        ${node.name}
-                      </text>
-                      <title>
-                        ${node.name} · Lv.${node.level} · ${formatMinutesShort(node.totalMinutes)} (${node.evidenceCount} 次实践)
-                      </title>
-                    </g>
-                  `;
-                })}
-
-                <g
-                  style="cursor:pointer;"
-                  onClick=${() => onSelectDomain(activeDomain === branch.key ? 'all' : branch.key)}
-                >
-                  <circle
-                    cx=${hub.x}
-                    cy=${hub.y}
-                    r="27"
-                    fill="var(--surface)"
-                    stroke=${branch.color}
-                    stroke-width=${activeDomain === branch.key ? 3 : 2}
-                  />
-                  <text
-                    x=${hub.x}
-                    y=${hub.y - 2}
-                    text-anchor="middle"
-                    class="tree-hub-title"
-                  >
-                    ${branch.shortLabel}
-                  </text>
-                  <text
-                    x=${hub.x}
-                    y=${hub.y + 13}
-                    text-anchor="middle"
-                    class="tree-hub-sub"
-                  >
-                    ${branch.nodeCount > 0 ? `${Math.round(branch.ratio * 100)}%` : '待点亮'}
-                  </text>
-                </g>
-              </g>
-            `;
-          })}
+          ${renderSide(leftLayout, leftOffsetY, 'left')}
+          ${renderSide(rightLayout, rightOffsetY, 'right')}
 
           <g class="tree-trunk-node">
             <circle

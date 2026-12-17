@@ -120,14 +120,12 @@ export async function refreshTechProfile(
   const todayStr = getTodayLocalDate();
 
   let allItems: TimelineItem[];
-  let rawActivities;
+  let startBound = '';
   if (typeof options.rangeDays === 'number' && options.rangeDays > 0) {
-    const startDate = formatLocalDate(getStartOfLocalDay(options.rangeDays - 1));
-    allItems = db.listTimelineItemsByDateRange(startDate, todayStr);
-    rawActivities = db.listRawActivitiesByDateRange(startDate, todayStr);
+    startBound = formatLocalDate(getStartOfLocalDay(options.rangeDays - 1));
+    allItems = db.listTimelineItemsByDateRange(startBound, todayStr);
   } else {
     allItems = db.listTimelineItemsByDateRange('1970-01-01', todayStr);
-    rawActivities = db.listRawActivitiesSince(0);
   }
 
   const items = allItems
@@ -138,8 +136,12 @@ export async function refreshTechProfile(
     return getTechProfileOverview(db);
   }
 
-  const filteredRaw = rawActivities.filter((r) => !excludeSet.has(r.project));
-  const { nodes, periodStats } = extractRuleBasedSkills(items, filteredRaw);
+  const rangeLabel =
+    typeof options.rangeDays === 'number' && options.rangeDays > 0
+      ? `近 ${options.rangeDays} 天 (${startBound} ~ ${todayStr})`
+      : `全部历史 (${items[0].date} ~ ${items[items.length - 1].date})`;
+
+  const { nodes, periodStats } = extractRuleBasedSkills(items);
 
   const highlights: WorkHighlight[] = [
     ...db.listPeriodicReports('month').flatMap((r) => r.highlights),
@@ -148,7 +150,7 @@ export async function refreshTechProfile(
 
   const cfg = getRuntimeConfig(db);
   const synthesized = await synthesizeTechProfileWithLlm(
-    { nodes, items, highlights },
+    { nodes, periodStats, items, highlights, rangeLabel },
     {
       apiKey: cfg.openaiApiKey,
       baseUrl: cfg.openaiBaseUrl,
@@ -172,7 +174,7 @@ export async function refreshTechProfile(
     });
   }
 
-  db.replaceTechProfileData(synthesized.nodes, periodStats, synthesized.meta);
+  db.replaceTechProfileData(synthesized.nodes, synthesized.periodStats, synthesized.meta);
   return getTechProfileOverview(db);
 }
 

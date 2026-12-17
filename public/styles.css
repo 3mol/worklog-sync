@@ -3430,7 +3430,7 @@ a.btn.sm {
 .skill-tree-svg {
   display: block;
   width: 100%;
-  min-width: 560px;
+  min-width: 680px;
   height: auto;
 }
 
@@ -3464,6 +3464,11 @@ a.btn.sm {
   font-size: 10.5px;
   fill: var(--text-dim);
   font-family: var(--font-mono);
+}
+
+.tree-hub-extra {
+  font-size: 10px;
+  fill: var(--text-dim);
 }
 
 .tree-leaf-lvl {

@@ -91,6 +91,8 @@ export interface TechProfileMeta {
   coreStrengths: string[];
   recentFocus: string;
   growthSuggestions: string[];
+  rangeLabel: string;
+  analyzedProjects: string[];
   totalItemsAnalyzed: number;
   totalMinutesAnalyzed: number;
   usedLlm: boolean;
@@ -155,7 +157,7 @@ const SKILL_CATALOG: SkillCatalogEntry[] = [
     slug: 'react-preact',
     name: 'React / Preact',
     domain: 'frontend',
-    patterns: [/\breact\b/i, /\bpreact\b/i, /\bhtm\b/i, /组件/, /\bhooks?\b/i, /前端页面/],
+    patterns: [/\breact\b/i, /\bpreact\b/i, /\bhtm\b/i, /\bjsx\b/i, /前端组件|ui\s*组件|\bhooks?\b/i],
     defaultSummary: '基于组件化状态流构建响应式前端界面与交互逻辑。',
   },
   {
@@ -169,7 +171,7 @@ const SKILL_CATALOG: SkillCatalogEntry[] = [
     slug: 'css-ui',
     name: 'CSS / 界面设计',
     domain: 'frontend',
-    patterns: [/\bcss\b/i, /tailwind/i, /暗黑模式|主题切换|样式|排版|布局|响应式|弹窗|modal/i],
+    patterns: [/\bcss\b/i, /tailwind/i, /暗黑模式|主题切换|样式|排版|响应式|弹窗|modal/i],
     defaultSummary: '打磨界面视觉层次、双主题变量体系与交互体验细节。',
   },
   {
@@ -183,7 +185,7 @@ const SKILL_CATALOG: SkillCatalogEntry[] = [
     slug: 'browser-perf',
     name: 'Web / 浏览器调试',
     domain: 'frontend',
-    patterns: [/浏览器|webview|localStorage|hash|dom|frontend|web\s*ui/i],
+    patterns: [/浏览器|webview|localStorage|前端路由|web\s*ui|\bdom\b/i],
     defaultSummary: '处理前端路由状态同步、本地缓存与跨端交互细节。',
   },
 
@@ -234,14 +236,14 @@ const SKILL_CATALOG: SkillCatalogEntry[] = [
     slug: 'concurrency',
     name: '并发与异步调度',
     domain: 'backend',
-    patterns: [/并发|concurrency|队列|异步|重试|retry|debounce|限流|调度|scheduler|cron/i],
+    patterns: [/并发|concurrency|线程池|异步队列|重试|retry|限流|分布式锁/i],
     defaultSummary: '设计有界并发、延迟重试与后台定时调度任务机制。',
   },
   {
     slug: 'auth-security',
     name: '权限与安全',
     domain: 'backend',
-    patterns: [/鉴权|授权|权限|token|oauth|hmac|签名|脱敏|安全|permission/i],
+    patterns: [/鉴权|授权|权限|\bjwt\b|oauth|access.?token|hmac|签名|脱敏|安全|permission|rbac|\bsso\b/i],
     defaultSummary: '保障凭证脱敏、签名校验、接口授权与访问边界安全。',
   },
 
@@ -257,7 +259,7 @@ const SKILL_CATALOG: SkillCatalogEntry[] = [
     slug: 'sql-rdbms',
     name: 'MySQL / PostgreSQL',
     domain: 'data',
-    patterns: [/\bmysql\b/i, /\bpostgres/i, /\bsql\b/i, /索引|分库|查询优化|事务/],
+    patterns: [/\bmysql\b/i, /\bpostgres/i, /慢查询|分库|事务锁/i],
     defaultSummary: '编写与调优关系型数据库 SQL、索引与事务处理逻辑。',
   },
   {
@@ -348,8 +350,7 @@ const SKILL_CATALOG: SkillCatalogEntry[] = [
     slug: 'ai-agent-collab',
     name: 'AI Agent 协同开发',
     domain: 'ai_engineering',
-    patterns: [/claude\s*code|agent|orca|codex|copilot|ai\s*编程|工作区|session/i],
-    sourceMatch: /^(claude-code|orca|pi)$/i,
+    patterns: [/claude\s*code|\bmcp\b|ai\s*agent|codex|cursor|orca|agent\s*工作流|智能体/i],
     defaultSummary: '高频结合多种 AI Coding Agent 进行需求拆解、开发与验证。',
   },
   {
@@ -418,7 +419,7 @@ export function computeLevelFromXp(xp: number): number {
 
 export function extractRuleBasedSkills(
   items: TimelineItem[],
-  rawActivities: RawActivityRecord[] = [],
+  _rawActivities: RawActivityRecord[] = [],
   nowMs: number = Date.now(),
 ): {
   nodes: TechSkillNode[];
@@ -426,16 +427,6 @@ export function extractRuleBasedSkills(
 } {
   if (items.length === 0) {
     return { nodes: [], periodStats: [] };
-  }
-
-  // Index raw prompts by date+project to enrich signal without inflating minutes
-  const rawIndex = new Map<string, string>();
-  for (const raw of rawActivities) {
-    const key = `${raw.date}::${raw.project}`;
-    const existing = rawIndex.get(key) ?? '';
-    if (existing.length < 1500) {
-      rawIndex.set(key, `${existing} ${raw.userPrompt.slice(0, 180)}`.trim());
-    }
   }
 
   interface SkillAcc {
@@ -453,8 +444,7 @@ export function extractRuleBasedSkills(
   for (const item of items) {
     const { durationMinutes } = computeItemInterval(item);
     const monthKey = getMonthKey(item.date);
-    const rawSample = rawIndex.get(`${item.date}::${item.project}`) ?? '';
-    const text = `${item.project} ${item.touchedProjects.join(' ')} ${item.title} ${item.summary} ${item.category} ${rawSample}`;
+    const text = `${item.project} ${item.touchedProjects.join(' ')} ${item.title} ${item.summary} ${item.category}`;
 
     const matched: SkillCatalogEntry[] = [];
     for (const entry of SKILL_CATALOG) {
@@ -466,18 +456,20 @@ export function extractRuleBasedSkills(
       }
     }
 
-    // Ensure every worklog item contributes to at least one skill based on category/source fallback
+    // Fallback strictly by explicit category/git-source; never force unrelated work into AI skills
     if (matched.length === 0) {
-      const fallbackSlug =
-        item.source === 'git'
-          ? 'git-workflow'
-          : item.category.includes('调研')
-            ? 'tech-research'
-            : item.category.includes('重构') || item.category.includes('优化')
-              ? 'arch-refactor'
-              : 'ai-agent-collab';
-      const fallbackEntry = SKILL_CATALOG.find((e) => e.slug === fallbackSlug);
-      if (fallbackEntry) matched.push(fallbackEntry);
+      let fallbackSlug: string | null = null;
+      if (item.source === 'git') fallbackSlug = 'git-workflow';
+      else if (item.category.includes('生产')) fallbackSlug = 'prod-data-ops';
+      else if (item.category.toLowerCase().includes('bug') || item.category.includes('修复')) fallbackSlug = 'root-cause-debug';
+      else if (item.category.includes('重构') || item.category.includes('优化')) fallbackSlug = 'arch-refactor';
+      else if (item.category.includes('调研') || item.category.includes('方案')) fallbackSlug = 'tech-research';
+      else if (item.category.includes('运维') || item.category.includes('配置')) fallbackSlug = 'linux-systemd';
+
+      if (fallbackSlug) {
+        const fallbackEntry = SKILL_CATALOG.find((e) => e.slug === fallbackSlug);
+        if (fallbackEntry) matched.push(fallbackEntry);
+      }
     }
 
     for (const entry of matched) {
@@ -567,8 +559,13 @@ export function extractRuleBasedSkills(
 export function buildFallbackProfileMeta(
   nodes: TechSkillNode[],
   items: TimelineItem[],
-  nowMs: number = Date.now(),
+  opts?: {
+    rangeLabel?: string;
+    analyzedProjects?: string[];
+    nowMs?: number;
+  },
 ): TechProfileMeta {
+  const nowMs = opts?.nowMs ?? Date.now();
   const domainTotals = new Map<TechDomainKey, number>();
   for (const d of TECH_DOMAINS) domainTotals.set(d.key, 0);
   for (const n of nodes) {
@@ -597,14 +594,28 @@ export function buildFallbackProfileMeta(
     (s) => `${s.name}（Lv.${s.level} · 累计 ${(s.totalMinutes / 60).toFixed(1)}h）`,
   );
 
-  const recentDates = items
-    .map((i) => i.date)
-    .sort()
-    .slice(-1)[0];
+  const sortedDates = items.map((i) => i.date).sort();
+  const firstDate = sortedDates[0] ?? '';
+  const lastDate = sortedDates[sortedDates.length - 1] ?? '';
+  const rangeLabel =
+    opts?.rangeLabel ||
+    (firstDate && lastDate ? `全部历史 (${firstDate} ~ ${lastDate})` : '全部历史');
+
+  const projectMinutes = new Map<string, number>();
+  for (const item of items) {
+    const mins = computeItemInterval(item).durationMinutes;
+    projectMinutes.set(item.project, (projectMinutes.get(item.project) ?? 0) + mins);
+  }
+  const analyzedProjects =
+    opts?.analyzedProjects ??
+    [...projectMinutes.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([p]) => p);
+
   const recentProjects = [...new Set(items.slice(-20).map((i) => i.project))].slice(0, 3);
   const recentFocus =
     recentProjects.length > 0
-      ? `近期主要聚焦于 ${recentProjects.join('、')} 等项目推进${recentDates ? `（最近活跃于 ${recentDates}）` : ''}。`
+      ? `近期主要聚焦于 ${recentProjects.join('、')} 等项目推进${lastDate ? `（最近活跃于 ${lastDate}）` : ''}。`
       : '暂无近期项目聚焦记录。';
 
   const weakest = rankedDomains.filter((d) => d.minutes === 0).slice(0, 2);
@@ -625,6 +636,8 @@ export function buildFallbackProfileMeta(
     coreStrengths: coreStrengths.length > 0 ? coreStrengths : ['持续积累日常工程实践'],
     recentFocus,
     growthSuggestions,
+    rangeLabel,
+    analyzedProjects,
     totalItemsAnalyzed: items.length,
     totalMinutesAnalyzed,
     usedLlm: false,

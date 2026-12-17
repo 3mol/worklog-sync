@@ -133,6 +133,13 @@ export function TechProfileView({
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
               <h2 class="persona-title">🌳 ${meta.personaTitle}</h2>
               <span class="pill">${meta.usedLlm ? 'LLM 归纳' : '规则提炼'}</span>
+              ${meta.rangeLabel && html`<span class="pill mono">范围：${meta.rangeLabel}</span>`}
+              <span
+                class="pill"
+                title=${(meta.analyzedProjects || []).length > 0 ? `涵盖项目：${meta.analyzedProjects.join('、')}` : ''}
+              >
+                ${meta.totalItemsAnalyzed || 0} 条记录 · ${(meta.analyzedProjects || []).length} 项目
+              </span>
               <span class="pill">${profile.totalSkills} 项技能</span>
               <span class="pill">累计 ${formatMinutesShort(profile.totalMinutes)}</span>
               ${updatedStr && html`<span class="view-meta">更新于 ${updatedStr}</span>`}

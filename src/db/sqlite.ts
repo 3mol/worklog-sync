@@ -2093,6 +2093,10 @@ export class WorklogDatabase {
         growthSuggestions: Array.isArray(parsed.growthSuggestions)
           ? parsed.growthSuggestions.filter((x): x is string => typeof x === 'string')
           : [],
+        rangeLabel: typeof parsed.rangeLabel === 'string' ? parsed.rangeLabel : '',
+        analyzedProjects: Array.isArray(parsed.analyzedProjects)
+          ? parsed.analyzedProjects.filter((x): x is string => typeof x === 'string')
+          : [],
         totalItemsAnalyzed: Number(parsed.totalItemsAnalyzed ?? 0),
         totalMinutesAnalyzed: Number(parsed.totalMinutesAnalyzed ?? 0),
         usedLlm: Boolean(parsed.usedLlm),

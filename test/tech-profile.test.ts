@@ -85,6 +85,27 @@ test('computeLevelFromXp and extractRuleBasedSkills detect multi-domain skills a
   assert.equal(slugs.has('root-cause-debug'), true);
   assert.equal(slugs.has('feishu-integration'), true);
   assert.equal(slugs.has('testing-quality'), true);
+  // Pure SQLite/TypeScript work from claude-code must not pollute AI Agent or MySQL/Postgres
+  assert.equal(slugs.has('ai-agent-collab'), false);
+  assert.equal(slugs.has('sql-rdbms'), false);
+
+  const falsePositiveGuardItems = [
+    {
+      ...sampleItems[0],
+      id: 10,
+      project: 'order-service',
+      touchedProjects: ['order-service'],
+      title: 'Java 微服务组件与 LLM token 统计优化',
+      summary: '新增 Spring Boot 订单微服务接口并统计大模型 token 消耗',
+      category: '功能开发',
+    },
+  ];
+  const guardRes = extractRuleBasedSkills(falsePositiveGuardItems, []);
+  const guardSlugs = new Set(guardRes.nodes.map((n) => n.slug));
+  assert.equal(guardSlugs.has('java-spring'), true);
+  assert.equal(guardSlugs.has('llm-app'), true);
+  assert.equal(guardSlugs.has('react-preact'), false);
+  assert.equal(guardSlugs.has('auth-security'), false);
 
   const sqliteNode = nodes.find((n) => n.slug === 'sqlite')!;
   assert.equal(sqliteNode.totalMinutes, 180);
@@ -161,6 +182,8 @@ test('refreshTechProfile persists 6 branches, monthly evolution, evidence lookup
     assert.equal(overview.hasData, true);
     assert.ok(overview.meta);
     assert.equal(overview.meta.totalItemsAnalyzed, 2); // 'noise' excluded
+    assert.equal(overview.meta.rangeLabel, '全部历史 (2026-11-18 ~ 2026-12-16)');
+    assert.deepEqual(overview.meta.analyzedProjects, ['service-a']);
     assert.equal(overview.branches.length, 6);
     assert.ok(overview.totalSkills >= 4);
     assert.equal(overview.monthlyEvolution.length, 2);
