@@ -61,10 +61,10 @@ function buildDraft(configData) {
     hideExcludedProjects: Boolean(configData?.hideExcludedProjects),
     reportWhitelist: [...(configData?.reportWhitelist || [])],
     webUiUrl: s.webUiUrl ?? 'http://localhost:3456',
-    claudeHistoryPath: s.claudeHistoryPath ?? '~/.claude/history.jsonl',
-    claudeProjectsDir: s.claudeProjectsDir ?? '~/.claude/projects',
-    orcaConfigDir: s.orcaConfigDir ?? '~/.config/orca',
-    piSessionsDir: s.piSessionsDir ?? '~/.pi/agent/sessions',
+    claudeHistoryPath: s.claudeHistoryPath ?? '',
+    claudeProjectsDir: s.claudeProjectsDir ?? '',
+    orcaConfigDir: s.orcaConfigDir ?? '',
+    piSessionsDir: s.piSessionsDir ?? '',
     gitScanDirsText: (s.gitScanDirs || []).join('\n'),
     gitAuthorsText: (s.gitAuthors || []).join(', '),
     blockGapMinutes: String(s.blockGapMinutes ?? 30),
@@ -170,6 +170,8 @@ export function SettingsView({
   const [bitableResult, setBitableResult] = useState(null);
   const [tokenStats, setTokenStats] = useState(null);
   const [tokenLoading, setTokenLoading] = useState(false);
+  const [detectedAgentsOverride, setDetectedAgentsOverride] = useState(null);
+  const [detectingAgents, setDetectingAgents] = useState(false);
 
   const loadTokenStats = async () => {
     setTokenLoading(true);
@@ -194,6 +196,7 @@ export function SettingsView({
   useEffect(() => {
     setDraft(buildDraft(configData));
     setClearedSecrets([]);
+    setDetectedAgentsOverride(null);
   }, [configData]);
 
   if (!configData) {
@@ -202,7 +205,106 @@ export function SettingsView({
 
   const base = buildDraft(configData);
   const secrets = configData.secrets || {};
+  const detectedAgents = detectedAgentsOverride || configData.detectedAgents || {};
   const knownProjects = configData.knownProjects || [];
+
+  const handleRefreshDetect = async () => {
+    if (detectingAgents) return;
+    setDetectingAgents(true);
+    try {
+      const res = await fetch('/api/config');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        onToast?.(data.error || '重新检测目录失败', true);
+        return;
+      }
+      if (data.detectedAgents) {
+        setDetectedAgentsOverride(data.detectedAgents);
+      }
+      onToast?.('已重新检测本地 Agent 目录');
+    } catch {
+      onToast?.('重新检测目录失败', true);
+    } finally {
+      setDetectingAgents(false);
+    }
+  };
+
+  const resetAllAgentPathsToAuto = () => {
+    setDraft((prev) => ({
+      ...prev,
+      claudeHistoryPath: '',
+      claudeProjectsDir: '',
+      orcaConfigDir: '',
+      piSessionsDir: '',
+    }));
+  };
+
+  const renderAgentPathField = (key, label) => {
+    const val = draft[key] ?? '';
+    const trimmed = val.trim();
+    const info = detectedAgents[key] || {};
+    const savedTrimmed = (base[key] ?? '').trim();
+
+    let badgeText = '自动检测';
+    let badgeTone = 'muted';
+    if (trimmed) {
+      if (trimmed !== savedTrimmed) {
+        badgeText = '自定义（待保存）';
+        badgeTone = 'warn';
+      } else if (info.exists) {
+        badgeText = '自定义 · 已存在';
+        badgeTone = 'ok';
+      } else {
+        badgeText = '自定义 · 路径不存在';
+        badgeTone = 'warn';
+      }
+    } else if (info.detected) {
+      badgeText = '自动 · 已发现';
+      badgeTone = 'ok';
+    } else {
+      badgeText = '自动 · 未找到';
+      badgeTone = 'muted';
+    }
+
+    const placeholderText = info.detectedPath
+      ? `自动检测：${info.detectedPath}`
+      : '留空自动检测';
+
+    return html`
+      <div class="form-field">
+        <div class="form-label">
+          <span>${label}</span>
+          <span class="detect-badge ${badgeTone}">${badgeText}</span>
+        </div>
+        <div class="secret-row">
+          <input
+            type="text"
+            value=${val}
+            placeholder=${placeholderText}
+            onInput=${(e) => updateField(key, e.target.value)}
+          />
+          ${trimmed &&
+          html`
+            <button
+              type="button"
+              class="btn sm"
+              title="清空并恢复自动检测"
+              onClick=${() => updateField(key, '')}
+            >
+              自动
+            </button>
+          `}
+        </div>
+        ${!trimmed &&
+        info.detectedPath &&
+        html`
+          <span class="form-hint">
+            当前解析路径：<code>${info.detectedPath}</code>
+          </span>
+        `}
+      </div>
+    `;
+  };
   const hasAppCredentials = Boolean(
     draft.feishuAppId.trim() &&
       (draft.feishuAppSecret.trim() ||
@@ -676,43 +778,71 @@ export function SettingsView({
               <div>
                 <h2 class="settings-section-title">数据采集</h2>
                 <p class="settings-section-desc">
-                  配置本地 AI 会话与 Git 仓库扫描路径，支持 ~/ 主目录展开，保存后下次扫描立即生效。
+                  留空时自动跨平台探测本地 Claude Code、Orca 与 Pi 目录；也可在下方输入框填写自定义路径（支持 ~/ 与 ~\\）手动覆盖。
                 </p>
               </div>
 
+              <div class="detect-summary-card">
+                <div class="detect-summary-pills">
+                  ${[
+                    {
+                      name: 'Claude Code',
+                      ok: Boolean(
+                        detectedAgents.claudeHistoryPath?.exists ||
+                          detectedAgents.claudeProjectsDir?.exists,
+                      ),
+                    },
+                    {
+                      name: 'Orca',
+                      ok: Boolean(detectedAgents.orcaConfigDir?.exists),
+                    },
+                    {
+                      name: 'Pi',
+                      ok: Boolean(detectedAgents.piSessionsDir?.exists),
+                    },
+                  ].map(
+                    (item) => html`
+                      <span
+                        key=${item.name}
+                        class="detect-pill ${item.ok ? 'ok' : 'muted'}"
+                      >
+                        <span class="detect-dot"></span>
+                        ${item.name}: ${item.ok ? '已检测到' : '未检测到'}
+                      </span>
+                    `,
+                  )}
+                </div>
+                <div class="detect-summary-actions">
+                  ${(draft.claudeHistoryPath.trim() ||
+                    draft.claudeProjectsDir.trim() ||
+                    draft.orcaConfigDir.trim() ||
+                    draft.piSessionsDir.trim()) &&
+                  html`
+                    <button
+                      type="button"
+                      class="btn sm"
+                      onClick=${resetAllAgentPathsToAuto}
+                    >
+                      全部恢复自动
+                    </button>
+                  `}
+                  <button
+                    type="button"
+                    class="btn sm"
+                    disabled=${detectingAgents}
+                    onClick=${handleRefreshDetect}
+                  >
+                    <${IconRotate} />
+                    ${detectingAgents ? '检测中...' : '重新检测'}
+                  </button>
+                </div>
+              </div>
+
               <div class="form-grid">
-                <div class="form-field">
-                  <label class="form-label">Claude History 文件</label>
-                  <input
-                    type="text"
-                    value=${draft.claudeHistoryPath}
-                    onInput=${(e) => updateField('claudeHistoryPath', e.target.value)}
-                  />
-                </div>
-                <div class="form-field">
-                  <label class="form-label">Claude Projects 目录</label>
-                  <input
-                    type="text"
-                    value=${draft.claudeProjectsDir}
-                    onInput=${(e) => updateField('claudeProjectsDir', e.target.value)}
-                  />
-                </div>
-                <div class="form-field">
-                  <label class="form-label">Orca 配置目录</label>
-                  <input
-                    type="text"
-                    value=${draft.orcaConfigDir}
-                    onInput=${(e) => updateField('orcaConfigDir', e.target.value)}
-                  />
-                </div>
-                <div class="form-field">
-                  <label class="form-label">Pi 会话目录</label>
-                  <input
-                    type="text"
-                    value=${draft.piSessionsDir}
-                    onInput=${(e) => updateField('piSessionsDir', e.target.value)}
-                  />
-                </div>
+                ${renderAgentPathField('claudeHistoryPath', 'Claude History 文件')}
+                ${renderAgentPathField('claudeProjectsDir', 'Claude Projects 目录')}
+                ${renderAgentPathField('orcaConfigDir', 'Orca 配置目录')}
+                ${renderAgentPathField('piSessionsDir', 'Pi 会话目录')}
               </div>
 
               <div class="form-field">

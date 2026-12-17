@@ -9,6 +9,7 @@ import type { WorklogDatabase } from './db/sqlite.js';
 import { normalizeAnalyzeConcurrency } from './services/concurrency.js';
 import { validateWhitelistRules } from './services/report-whitelist.js';
 import { parseDailyReportCronList } from './services/daily-report-window.js';
+import { resolveAgentPathSettings } from './services/agent-paths.js';
 
 export const SECRET_SETTING_KEYS = [
   'openaiApiKey',
@@ -72,12 +73,10 @@ export function getEffectiveRawSettings(db: WorklogDatabase): RawAppSettings {
 export function getRuntimeConfig(db: WorklogDatabase): RuntimeAppConfig {
   const raw = getEffectiveRawSettings(db);
   const gap = Number(raw.blockGapMinutes);
+  const { resolved: agentPaths } = resolveAgentPathSettings(raw);
   return {
     ...raw,
-    claudeHistoryPath: expandHome(raw.claudeHistoryPath),
-    claudeProjectsDir: expandHome(raw.claudeProjectsDir),
-    orcaConfigDir: expandHome(raw.orcaConfigDir),
-    piSessionsDir: expandHome(raw.piSessionsDir),
+    ...agentPaths,
     gitScanDirs: raw.gitScanDirs.map(expandHome),
     blockGapMinutes: Number.isFinite(gap) ? Math.max(1, Math.round(gap)) : 30,
     analyzeConcurrency: normalizeAnalyzeConcurrency(raw.analyzeConcurrency, 2),
@@ -107,6 +106,7 @@ export function maskSecret(val: string): string {
 
 export function getPublicConfigResponse(db: WorklogDatabase) {
   const raw = getEffectiveRawSettings(db);
+  const { statuses: detectedAgents } = resolveAgentPathSettings(raw);
 
   const publicSettings: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(raw)) {
@@ -141,6 +141,7 @@ export function getPublicConfigResponse(db: WorklogDatabase) {
     knownProjects: db.listKnownProjects(),
     settings: publicSettings,
     secrets,
+    detectedAgents,
     health: getHealthStatus(db),
   };
 }

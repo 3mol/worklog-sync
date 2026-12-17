@@ -1,13 +1,9 @@
 import 'dotenv/config';
-import os from 'node:os';
 import path from 'node:path';
+import { expandHomePath, resolveAgentPathSettings } from './services/agent-paths.js';
 
 export function expandHome(inputPath: string): string {
-  if (inputPath === '~') return os.homedir();
-  if (inputPath.startsWith('~/')) {
-    return path.join(os.homedir(), inputPath.slice(2));
-  }
-  return inputPath;
+  return expandHomePath(inputPath);
 }
 
 export interface RawAppSettings {
@@ -43,10 +39,10 @@ export type RuntimeAppConfig = RawAppSettings;
 
 export const envDefaultSettings: RawAppSettings = {
   webUiUrl: process.env.WEB_UI_URL ?? 'http://localhost:3456',
-  claudeHistoryPath: process.env.CLAUDE_HISTORY_PATH ?? '~/.claude/history.jsonl',
-  claudeProjectsDir: process.env.CLAUDE_PROJECTS_DIR ?? '~/.claude/projects',
-  orcaConfigDir: process.env.ORCA_CONFIG_DIR ?? '~/.config/orca',
-  piSessionsDir: process.env.PI_SESSIONS_DIR ?? '~/.pi/agent/sessions',
+  claudeHistoryPath: process.env.CLAUDE_HISTORY_PATH?.trim() ?? '',
+  claudeProjectsDir: process.env.CLAUDE_PROJECTS_DIR?.trim() ?? '',
+  orcaConfigDir: process.env.ORCA_CONFIG_DIR?.trim() ?? '',
+  piSessionsDir: process.env.PI_SESSIONS_DIR?.trim() ?? '',
   gitScanDirs: (process.env.GIT_SCAN_DIRS ?? '')
     .split(',')
     .map((s) => s.trim())
@@ -80,6 +76,8 @@ export const envDefaultSettings: RawAppSettings = {
   monthlyReportCron: process.env.MONTHLY_REPORT_CRON ?? 'off',
 };
 
+const defaultAgentPaths = resolveAgentPathSettings(envDefaultSettings).resolved;
+
 export const config = {
   host: process.env.HOST?.trim() || '127.0.0.1',
   port: Number(process.env.PORT ?? 3456),
@@ -88,9 +86,6 @@ export const config = {
     : path.resolve(process.cwd(), 'data', 'worklog.db'),
 
   ...envDefaultSettings,
-  claudeHistoryPath: expandHome(envDefaultSettings.claudeHistoryPath),
-  claudeProjectsDir: expandHome(envDefaultSettings.claudeProjectsDir),
-  orcaConfigDir: expandHome(envDefaultSettings.orcaConfigDir),
-  piSessionsDir: expandHome(envDefaultSettings.piSessionsDir),
+  ...defaultAgentPaths,
   gitScanDirs: envDefaultSettings.gitScanDirs.map(expandHome),
 };

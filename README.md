@@ -22,6 +22,7 @@
 
 ## 运行环境要求
 
+- **操作系统**：Linux、macOS、Windows 10/11（启用 Git 扫描时需安装 Git 并加入 `PATH`）
 - **Node.js >= 22.5.0**（使用内置 `node:sqlite`，无需原生编译依赖）
 - **pnpm**（推荐）或 **npm**
 
@@ -30,7 +31,11 @@
 1. 复制环境变量模板并按需填写（也可启动后直接在 Web UI「设置」页配置）：
 
 ```bash
+# Linux / macOS / Git Bash
 cp .env.example .env
+
+# Windows PowerShell: Copy-Item .env.example .env
+# Windows CMD:        copy .env.example .env
 ```
 
 2. 安装依赖并启动开发服务：
@@ -53,9 +58,11 @@ pnpm test            # 运行核心逻辑单元测试（node:test）
 pnpm run scan -- --hours=168  # 命令行单次扫描近 7 天记录
 ```
 
-## 一键安装与普通用户登录自启（systemd）
+## 一键安装与服务托管
 
-在 Linux 上以**普通用户**身份运行（请勿使用 `sudo`），脚本会自动校验 Node.js >= 22.5、安装依赖、编译 `dist/`，并注册 `~/.config/systemd/user/worklog-sync.service`，实现普通用户登录后自动启动：
+### Linux（普通用户登录自启 systemd）
+
+在 Linux 上以**普通用户**身份运行（请勿使用 `sudo`；`install.sh` 仅适用于 Linux systemd 环境），脚本会自动校验 Node.js >= 22.5、安装依赖、编译 `dist/`，并注册 `~/.config/systemd/user/worklog-sync.service`，实现普通用户登录后自动启动：
 
 ```bash
 ./install.sh
@@ -69,6 +76,18 @@ pnpm run scan -- --hours=168  # 命令行单次扫描近 7 天记录
   - 重启服务：`systemctl --user restart worklog-sync`
   - 卸载服务：`./install.sh --uninstall`（保留 `data/` 数据库与 `.env` 配置）
 
+### Windows 运行与开机自启
+
+Windows 请直接在 PowerShell 或 CMD 中运行构建与启动命令：
+
+```powershell
+pnpm install
+pnpm run build
+pnpm run start:prod   # 或直接开发模式运行：pnpm run start
+```
+
+如需后台常驻与开机自启，可使用 Windows **任务计划程序**（触发器选“登录时”，执行 `node dist/server.js`，起始于仓库目录），或借助 `pm2` / `nssm` 托管。
+
 ## 核心配置说明
 
 完整环境变量见 `.env.example`，所有运行时配置均可在 Web UI「设置」页动态覆盖并持久化到 SQLite（`kv_state`）：
@@ -77,8 +96,8 @@ pnpm run scan -- --hours=168  # 命令行单次扫描近 7 天记录
   - `HOST`：默认绑定 `127.0.0.1`（仅本机可访问）；如需局域网访问可显式设为 `0.0.0.0`（Web UI 无内置登录鉴权，切勿直接暴露至公网）。
   - `PORT`：默认 `3456`。
 - **数据采集**：
-  - `CLAUDE_HISTORY_PATH` / `CLAUDE_PROJECTS_DIR` / `ORCA_CONFIG_DIR` / `PI_SESSIONS_DIR`
-  - `GIT_SCAN_DIRS`：逗号分隔的代码根目录（如 `~/IdeaProjects,~/orca/workspaces`），自动递归发现 Git 仓库并去重 Worktree。
+  - `CLAUDE_HISTORY_PATH` / `CLAUDE_PROJECTS_DIR` / `ORCA_CONFIG_DIR` / `PI_SESSIONS_DIR`：默认留空时按当前操作系统（Linux / macOS / Windows）自动探测常见安装目录（含 `CLAUDE_CONFIG_DIR`、`XDG_CONFIG_HOME`、`PI_CODING_AGENT_DIR`、Windows `APPDATA` / `LOCALAPPDATA` 等），无需手动配置；如需指定非默认路径，也可在 `.env` 或 Web UI「设置 → 数据采集」输入框中手动覆盖（留空或点「自动」即可恢复自动检测）。
+  - `GIT_SCAN_DIRS`：逗号分隔的代码根目录（如 `~/IdeaProjects,~/orca/workspaces` 或 Windows 路径 `C:\Users\alice\Projects,~/Projects`），自动递归发现 Git 仓库并去重 Worktree。
   - `GIT_AUTHORS`：逗号分隔的 Git 用户名或邮箱过滤列表，留空匹配全部作者。
   - `BLOCK_GAP_MINUTES`：同一项目会话聚合间隔（分钟，默认 `30`）。
 - **LLM 与并发**：
