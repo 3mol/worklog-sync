@@ -11,6 +11,8 @@ import {
   isValidMonthKey,
 } from '../src/services/analytics.js';
 import {
+  computePeriodAllocation,
+  hydratePeriodicReportStats,
   PeriodValidationError,
   renderPeriodicReportExportMarkdown,
   resolvePeriodBounds,
@@ -192,6 +194,10 @@ test('periodic_reports CRUD, weekly/monthly fallback generation, patch, and expo
     assert.ok(weekRes.report);
     assert.equal(weekRes.report.periodKey, '2026-W51');
     assert.equal(weekRes.report.itemCount, 2);
+    assert.equal(weekRes.report.stats?.dailyBreakdown?.length, 7);
+    assert.equal(weekRes.report.stats?.weeklyBreakdown, undefined);
+    const savedWeek = db.getPeriodicReport('week', '2026-W51');
+    assert.equal(savedWeek?.stats?.dailyBreakdown?.length, 7);
     assert.ok(weekRes.report.highlights.length >= 2);
     const validIds = new Set(items.map((i) => i.id));
     for (const hl of weekRes.report.highlights) {
@@ -211,7 +217,23 @@ test('periodic_reports CRUD, weekly/monthly fallback generation, patch, and expo
     assert.ok(monthRes.report);
     assert.equal(monthRes.report.periodKey, '2026-12');
     assert.equal(monthRes.report.itemCount, 3);
+    assert.ok((monthRes.report.stats?.weeklyBreakdown?.length ?? 0) >= 4);
+    assert.equal(monthRes.report.stats?.dailyBreakdown, undefined);
     assert.ok(monthRes.report.reportMarkdown.includes('本月核心产出'));
+
+    // computePeriodAllocation & hydratePeriodicReportStats for legacy stats without breakdown
+    const liveWeekAlloc = computePeriodAllocation(db, 'week', '2026-W51');
+    assert.equal(liveWeekAlloc.stats.dailyBreakdown?.length, 7);
+    assert.equal(liveWeekAlloc.stats.activeDays, 2);
+
+    const legacyMonthReport = {
+      ...monthRes.report,
+      stats: monthRes.report.stats
+        ? { ...monthRes.report.stats, weeklyBreakdown: undefined }
+        : null,
+    };
+    const hydratedMonth = hydratePeriodicReportStats(db, legacyMonthReport);
+    assert.ok((hydratedMonth.stats?.weeklyBreakdown?.length ?? 0) >= 4);
 
     // Patch report markdown and pushed state
     const patched = db.patchPeriodicReport('month', '2026-12', {
@@ -232,8 +254,14 @@ test('periodic_reports CRUD, weekly/monthly fallback generation, patch, and expo
     assert.equal(regenerated.report.pushed, false);
 
     // Render export markdown
-    const exported = renderPeriodicReportExportMarkdown(patched);
+    const exportedWeek = renderPeriodicReportExportMarkdown(weekRes.report);
+    assert.ok(exportedWeek.includes('- 每日投入：'));
+    const exported = renderPeriodicReportExportMarkdown({
+      ...patched,
+      stats: monthRes.report.stats,
+    });
     assert.ok(exported.includes('# 月报 · 2026-12'));
+    assert.ok(exported.includes('- 各周投入：'));
     assert.ok(exported.includes('## 本月工作亮点'));
     assert.ok(exported.includes('手动微调后保存'));
 

@@ -15,6 +15,7 @@ import {
   getMonthDateBounds,
   getMonthKey,
   isValidMonthKey,
+  type PeriodStatsSummary,
 } from './analytics.js';
 import { getTodayLocalDate } from './pipeline.js';
 import { getWeekBoundsFromWeekKey, isValidWeekKey } from './weekly-review.js';
@@ -98,6 +99,7 @@ export async function runPeriodicReport(
     endDate: bounds.endDate,
     excludeProjects,
     includeExcluded: false,
+    granularity: options.periodType,
   });
 
   const cfg = getRuntimeConfig(db);
@@ -196,6 +198,74 @@ export async function runPeriodicReport(
   };
 }
 
+export function computePeriodAllocation(
+  db: WorklogDatabase,
+  periodType: PeriodicReportType,
+  periodKey?: string,
+): {
+  periodType: PeriodicReportType;
+  periodKey: string;
+  startDate: string;
+  endDate: string;
+  stats: PeriodStatsSummary;
+} {
+  const bounds = resolvePeriodBounds(periodType, periodKey);
+  const excludeProjects = db.getExcludeProjects();
+  const items = db.listTimelineItemsByDateRange(bounds.startDate, bounds.endDate);
+  const stats = computePeriodStats(items, {
+    startDate: bounds.startDate,
+    endDate: bounds.endDate,
+    excludeProjects,
+    includeExcluded: false,
+    granularity: periodType,
+  });
+  return {
+    periodType,
+    ...bounds,
+    stats,
+  };
+}
+
+export function hydratePeriodicReportStats(
+  db: WorklogDatabase,
+  report: PeriodicReportRecord,
+): PeriodicReportRecord {
+  const needsDaily =
+    report.periodType === 'week' &&
+    (!report.stats?.dailyBreakdown || report.stats.dailyBreakdown.length === 0);
+  const needsWeekly =
+    report.periodType === 'month' &&
+    (!report.stats?.weeklyBreakdown || report.stats.weeklyBreakdown.length === 0);
+
+  if (!needsDaily && !needsWeekly) {
+    return report;
+  }
+
+  const excludeProjects = db.getExcludeProjects();
+  const items = db.listTimelineItemsByDateRange(report.startDate, report.endDate);
+  const live = computePeriodStats(items, {
+    startDate: report.startDate,
+    endDate: report.endDate,
+    excludeProjects,
+    includeExcluded: false,
+    granularity: report.periodType,
+  });
+
+  if (!report.stats) {
+    return { ...report, stats: live };
+  }
+
+  return {
+    ...report,
+    stats: {
+      ...report.stats,
+      ...(report.periodType === 'week'
+        ? { dailyBreakdown: live.dailyBreakdown }
+        : { weeklyBreakdown: live.weeklyBreakdown }),
+    },
+  };
+}
+
 function formatMinutesText(minutes: number): string {
   const m = Math.max(0, Math.round(minutes));
   const h = Math.floor(m / 60);
@@ -226,6 +296,30 @@ export function renderPeriodicReportExportMarkdown(report: PeriodicReportRecord)
         .map((s) => `${s.key} (${Math.round(s.ratio * 100)}%, ${formatMinutesText(s.minutes)})`)
         .join(' / ');
       lines.push(`- 项目分布：${top}`);
+    }
+    if (isWeek && report.stats.dailyBreakdown && report.stats.dailyBreakdown.length > 0) {
+      const activeDayText = report.stats.dailyBreakdown
+        .filter((d) => d.itemCount > 0)
+        .map(
+          (d) =>
+            `${d.date.slice(5)} ${formatMinutesText(d.activeMinutes)}${d.topProject ? ` · ${d.topProject}` : ''}`,
+        )
+        .join(' / ');
+      if (activeDayText) {
+        lines.push(`- 每日投入：${activeDayText}`);
+      }
+    }
+    if (!isWeek && report.stats.weeklyBreakdown && report.stats.weeklyBreakdown.length > 0) {
+      const activeWeekText = report.stats.weeklyBreakdown
+        .filter((w) => w.itemCount > 0)
+        .map(
+          (w) =>
+            `${w.weekKey} ${formatMinutesText(w.activeMinutes)}${w.topProject ? ` · ${w.topProject}` : ''}`,
+        )
+        .join(' / ');
+      if (activeWeekText) {
+        lines.push(`- 各周投入：${activeWeekText}`);
+      }
     }
   }
 

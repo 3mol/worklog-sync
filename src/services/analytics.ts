@@ -209,6 +209,32 @@ function buildSlices(
     .sort((a, b) => b.minutes - a.minutes || b.itemCount - a.itemCount || a.key.localeCompare(b.key));
 }
 
+export interface DailyPieSummary {
+  date: string;
+  weekday: number; // 1 (Mon) .. 7 (Sun)
+  itemCount: number;
+  allocatedMinutes: number;
+  activeMinutes: number;
+  topProject: string | null;
+  projectSlices: AllocationSlice[];
+  categorySlices: AllocationSlice[];
+  sourceSlices: AllocationSlice[];
+}
+
+export interface WeeklyPieSummary {
+  weekKey: string;
+  startDate: string;
+  endDate: string;
+  activeDays: number;
+  itemCount: number;
+  allocatedMinutes: number;
+  activeMinutes: number;
+  topProject: string | null;
+  projectSlices: AllocationSlice[];
+  categorySlices: AllocationSlice[];
+  sourceSlices: AllocationSlice[];
+}
+
 export interface PeriodStatsSummary {
   startDate: string;
   endDate: string;
@@ -219,6 +245,140 @@ export interface PeriodStatsSummary {
   projectSlices: AllocationSlice[];
   categorySlices: AllocationSlice[];
   sourceSlices: AllocationSlice[];
+  dailyBreakdown?: DailyPieSummary[];
+  weeklyBreakdown?: WeeklyPieSummary[];
+}
+
+export function listDatesInRange(startDate: string, endDate: string): string[] {
+  const start = parseLocalDate(startDate);
+  const end = parseLocalDate(endDate);
+  if (startDate > endDate) return [];
+
+  const dates: string[] = [];
+  const cursor = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+  for (let i = 0; i < 400; i += 1) {
+    const str = formatLocalDate(cursor);
+    dates.push(str);
+    if (str >= endDate || cursor.getTime() >= end.getTime()) break;
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  return dates;
+}
+
+export function mergeAllocationSlices(
+  sliceLists: AllocationSlice[][],
+  totalAllocatedMinutes: number,
+): AllocationSlice[] {
+  const merged = new Map<string, { label: string; minutes: number; itemCount: number }>();
+  for (const list of sliceLists) {
+    for (const s of list) {
+      const prev = merged.get(s.key) ?? { label: s.label || s.key, minutes: 0, itemCount: 0 };
+      prev.minutes += s.minutes;
+      prev.itemCount += s.itemCount;
+      merged.set(s.key, prev);
+    }
+  }
+  return [...merged.entries()]
+    .map(([key, stat]) => ({
+      key,
+      label: stat.label,
+      minutes: stat.minutes,
+      ratio: totalAllocatedMinutes > 0 ? Number((stat.minutes / totalAllocatedMinutes).toFixed(4)) : 0,
+      itemCount: stat.itemCount,
+    }))
+    .sort((a, b) => b.minutes - a.minutes || b.itemCount - a.itemCount || a.key.localeCompare(b.key));
+}
+
+export function buildDailyPieSummaries(
+  items: TimelineItem[],
+  options: {
+    startDate: string;
+    endDate: string;
+    excludeProjects?: string[];
+    includeExcluded?: boolean;
+  },
+): DailyPieSummary[] {
+  const { startDate, endDate, excludeProjects = [], includeExcluded = false } = options;
+  const excludeSet = new Set(excludeProjects);
+  const byDate = new Map<string, TimelineItem[]>();
+
+  for (const item of items) {
+    if (item.status === 'ignored') continue;
+    if (item.date < startDate || item.date > endDate) continue;
+    if (!includeExcluded && excludeSet.has(item.project)) continue;
+    const list = byDate.get(item.date) ?? [];
+    list.push(item);
+    byDate.set(item.date, list);
+  }
+
+  return listDatesInRange(startDate, endDate).map((date) => {
+    const dayItems = byDate.get(date) ?? [];
+    const intervals: Array<[number, number]> = [];
+    let allocatedMinutes = 0;
+    for (const item of dayItems) {
+      const { startMin, endMin, durationMinutes } = computeItemInterval(item);
+      allocatedMinutes += durationMinutes;
+      intervals.push([startMin, endMin]);
+    }
+    const projectSlices = buildSlices(dayItems, 'project', allocatedMinutes);
+    return {
+      date,
+      weekday: getIsoWeekday(parseLocalDate(date)),
+      itemCount: dayItems.length,
+      allocatedMinutes,
+      activeMinutes: mergeIntervalMinutes(intervals),
+      topProject: projectSlices[0]?.key ?? null,
+      projectSlices,
+      categorySlices: buildSlices(dayItems, 'category', allocatedMinutes),
+      sourceSlices: buildSlices(dayItems, 'source', allocatedMinutes),
+    };
+  });
+}
+
+export function aggregateDailyPiesToWeeklyPie(
+  weekKey: string,
+  days: DailyPieSummary[],
+): WeeklyPieSummary {
+  const itemCount = days.reduce((sum, d) => sum + d.itemCount, 0);
+  const activeDays = days.filter((d) => d.itemCount > 0).length;
+  const allocatedMinutes = days.reduce((sum, d) => sum + d.allocatedMinutes, 0);
+  const activeMinutes = days.reduce((sum, d) => sum + d.activeMinutes, 0);
+  const projectSlices = mergeAllocationSlices(
+    days.map((d) => d.projectSlices),
+    allocatedMinutes,
+  );
+  return {
+    weekKey,
+    startDate: days[0]?.date ?? '',
+    endDate: days[days.length - 1]?.date ?? '',
+    activeDays,
+    itemCount,
+    allocatedMinutes,
+    activeMinutes,
+    topProject: projectSlices[0]?.key ?? null,
+    projectSlices,
+    categorySlices: mergeAllocationSlices(
+      days.map((d) => d.categorySlices),
+      allocatedMinutes,
+    ),
+    sourceSlices: mergeAllocationSlices(
+      days.map((d) => d.sourceSlices),
+      allocatedMinutes,
+    ),
+  };
+}
+
+export function buildWeeklyPieSummaries(dailyPies: DailyPieSummary[]): WeeklyPieSummary[] {
+  const byWeek = new Map<string, DailyPieSummary[]>();
+  for (const day of dailyPies) {
+    const weekKey = getIsoWeekKey(parseLocalDate(day.date));
+    const list = byWeek.get(weekKey) ?? [];
+    list.push(day);
+    byWeek.set(weekKey, list);
+  }
+  return [...byWeek.entries()].map(([weekKey, days]) =>
+    aggregateDailyPiesToWeeklyPie(weekKey, days),
+  );
 }
 
 export function computePeriodStats(
@@ -228,43 +388,61 @@ export function computePeriodStats(
     endDate: string;
     excludeProjects?: string[];
     includeExcluded?: boolean;
+    granularity?: 'week' | 'month' | 'auto';
   },
 ): PeriodStatsSummary {
-  const { startDate, endDate, excludeProjects = [], includeExcluded = false } = options;
-  const excludeSet = new Set(excludeProjects);
-  const filtered = items.filter((item) => {
-    if (item.status === 'ignored') return false;
-    if (item.date < startDate || item.date > endDate) return false;
-    if (!includeExcluded && excludeSet.has(item.project)) return false;
-    return true;
-  });
+  const { startDate, endDate, granularity = 'auto' } = options;
+  const dailyPies = buildDailyPieSummaries(items, options);
+  const useMonthGranularity =
+    granularity === 'month' || (granularity !== 'week' && dailyPies.length > 7);
 
-  const dayIntervals = new Map<string, Array<[number, number]>>();
-  let allocatedMinutes = 0;
-
-  for (const item of filtered) {
-    const { startMin, endMin, durationMinutes } = computeItemInterval(item);
-    allocatedMinutes += durationMinutes;
-    const intervals = dayIntervals.get(item.date) ?? [];
-    intervals.push([startMin, endMin]);
-    dayIntervals.set(item.date, intervals);
+  if (useMonthGranularity) {
+    const weeklyPies = buildWeeklyPieSummaries(dailyPies);
+    const allocatedMinutes = weeklyPies.reduce((sum, w) => sum + w.allocatedMinutes, 0);
+    return {
+      startDate,
+      endDate,
+      itemCount: weeklyPies.reduce((sum, w) => sum + w.itemCount, 0),
+      activeDays: weeklyPies.reduce((sum, w) => sum + w.activeDays, 0),
+      allocatedMinutes,
+      activeMinutes: weeklyPies.reduce((sum, w) => sum + w.activeMinutes, 0),
+      projectSlices: mergeAllocationSlices(
+        weeklyPies.map((w) => w.projectSlices),
+        allocatedMinutes,
+      ),
+      categorySlices: mergeAllocationSlices(
+        weeklyPies.map((w) => w.categorySlices),
+        allocatedMinutes,
+      ),
+      sourceSlices: mergeAllocationSlices(
+        weeklyPies.map((w) => w.sourceSlices),
+        allocatedMinutes,
+      ),
+      weeklyBreakdown: weeklyPies,
+    };
   }
 
-  let activeMinutes = 0;
-  for (const intervals of dayIntervals.values()) {
-    activeMinutes += mergeIntervalMinutes(intervals);
-  }
-
+  const allocatedMinutes = dailyPies.reduce((sum, d) => sum + d.allocatedMinutes, 0);
   return {
     startDate,
     endDate,
-    itemCount: filtered.length,
-    activeDays: dayIntervals.size,
+    itemCount: dailyPies.reduce((sum, d) => sum + d.itemCount, 0),
+    activeDays: dailyPies.filter((d) => d.itemCount > 0).length,
     allocatedMinutes,
-    activeMinutes,
-    projectSlices: buildSlices(filtered, 'project', allocatedMinutes),
-    categorySlices: buildSlices(filtered, 'category', allocatedMinutes),
-    sourceSlices: buildSlices(filtered, 'source', allocatedMinutes),
+    activeMinutes: dailyPies.reduce((sum, d) => sum + d.activeMinutes, 0),
+    projectSlices: mergeAllocationSlices(
+      dailyPies.map((d) => d.projectSlices),
+      allocatedMinutes,
+    ),
+    categorySlices: mergeAllocationSlices(
+      dailyPies.map((d) => d.categorySlices),
+      allocatedMinutes,
+    ),
+    sourceSlices: mergeAllocationSlices(
+      dailyPies.map((d) => d.sourceSlices),
+      allocatedMinutes,
+    ),
+    dailyBreakdown: dailyPies,
   };
 }
 

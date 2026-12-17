@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  buildDailyPieSummaries,
+  buildWeeklyPieSummaries,
+  computePeriodStats,
   computeTimeAllocation,
   getWeekDateBounds,
   mergeIntervalMinutes,
@@ -79,5 +82,74 @@ describe('time allocation analytics', () => {
     assert.equal(result.slices.length, 2);
     assert.equal(result.slices[0].minutes, 60);
     assert.equal(result.slices[1].minutes, 60);
+  });
+
+  it('aggregates daily pie charts into weekly stats without overlap inflation', () => {
+    const items = [
+      makeItem({ id: 1, date: '2026-12-07', startTime: '09:00', endTime: '11:00', project: 'alpha', category: '功能开发' }), // 120m
+      makeItem({ id: 2, date: '2026-12-07', startTime: '10:00', endTime: '11:30', project: 'beta', category: 'Bug修复' }), // 90m; merged day active = 150m
+      makeItem({ id: 3, date: '2026-12-09', startTime: '14:00', endTime: '16:00', project: 'alpha', category: '重构优化' }), // 120m
+    ];
+
+    const dailyPies = buildDailyPieSummaries(items, {
+      startDate: '2026-12-07',
+      endDate: '2026-12-13',
+    });
+    assert.equal(dailyPies.length, 7);
+    assert.equal(dailyPies[0].activeMinutes, 150);
+    assert.equal(dailyPies[0].allocatedMinutes, 210);
+    assert.equal(dailyPies[0].topProject, 'alpha');
+    assert.equal(dailyPies[1].itemCount, 0);
+    assert.equal(dailyPies[2].activeMinutes, 120);
+
+    const weekStats = computePeriodStats(items, {
+      startDate: '2026-12-07',
+      endDate: '2026-12-13',
+      granularity: 'week',
+    });
+    assert.equal(weekStats.dailyBreakdown?.length, 7);
+    assert.equal(weekStats.weeklyBreakdown, undefined);
+    assert.equal(weekStats.activeDays, 2);
+    assert.equal(weekStats.activeMinutes, 270);
+    assert.equal(weekStats.allocatedMinutes, 330);
+    assert.equal(weekStats.projectSlices[0].key, 'alpha');
+    assert.equal(weekStats.projectSlices[0].minutes, 240);
+    assert.equal(weekStats.projectSlices[1].key, 'beta');
+    assert.equal(weekStats.projectSlices[1].minutes, 90);
+  });
+
+  it('aggregates weekly pie charts into monthly stats in chronological order', () => {
+    const items = [
+      makeItem({ id: 1, date: '2026-12-01', startTime: '09:00', endTime: '11:00', project: 'alpha' }), // W49: 120m
+      makeItem({ id: 2, date: '2026-12-08', startTime: '09:00', endTime: '10:30', project: 'beta' }), // W50: 90m
+      makeItem({ id: 3, date: '2026-12-08', startTime: '09:30', endTime: '11:00', project: 'alpha' }), // W50 overlap: gross 90m, net 120m
+      makeItem({ id: 4, date: '2026-12-29', startTime: '13:00', endTime: '14:00', project: 'gamma' }), // W53: 60m
+    ];
+
+    const dailyPies = buildDailyPieSummaries(items, {
+      startDate: '2026-12-01',
+      endDate: '2026-12-31',
+    });
+    const weeklyPies = buildWeeklyPieSummaries(dailyPies);
+    assert.equal(weeklyPies.length, 5);
+    assert.equal(weeklyPies[0].weekKey, '2026-W49');
+    assert.equal(weeklyPies[0].startDate, '2026-12-01');
+    assert.equal(weeklyPies[0].endDate, '2026-12-06');
+    assert.equal(weeklyPies[1].weekKey, '2026-W50');
+    assert.equal(weeklyPies[1].activeMinutes, 120);
+    assert.equal(weeklyPies[1].allocatedMinutes, 180);
+
+    const monthStats = computePeriodStats(items, {
+      startDate: '2026-12-01',
+      endDate: '2026-12-31',
+      granularity: 'month',
+    });
+    assert.equal(monthStats.weeklyBreakdown?.length, 5);
+    assert.equal(monthStats.dailyBreakdown, undefined);
+    assert.equal(monthStats.activeDays, 3);
+    assert.equal(monthStats.activeMinutes, 120 + 120 + 60);
+    assert.equal(monthStats.allocatedMinutes, 120 + 180 + 60);
+    assert.equal(monthStats.projectSlices[0].key, 'alpha');
+    assert.equal(monthStats.projectSlices[0].minutes, 210);
   });
 });

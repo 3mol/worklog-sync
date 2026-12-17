@@ -6,6 +6,7 @@ import {
   renderMarkdownToHtml,
 } from '../utils/format.js';
 import { formatMinutesShort } from './DonutChart.js';
+import { PeriodicAllocationCard } from './PeriodicAllocationCard.js';
 import { ReportActionBar } from './ReportActionBar.js';
 import {
   IconCheck,
@@ -31,6 +32,8 @@ export function PeriodicReportsView({
   const [search, setSearch] = useState('');
   const [activeKey, setActiveKey] = useState('');
   const [evidenceMap, setEvidenceMap] = useState({});
+  const [liveAllocation, setLiveAllocation] = useState(null);
+  const [loadingAllocation, setLoadingAllocation] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editMarkdown, setEditMarkdown] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
@@ -65,29 +68,60 @@ export function PeriodicReportsView({
   useEffect(() => {
     setEditing(false);
     setEditMarkdown(activeReport?.reportMarkdown || '');
-    if (!activeReport) {
+    setLiveAllocation(null);
+
+    if (!activeKey) {
       setEvidenceMap({});
+      setLoadingAllocation(false);
       return;
     }
 
     let cancelled = false;
-    fetch(
-      `/api/periodic-reports/${encodeURIComponent(type)}/${encodeURIComponent(activeReport.periodKey)}`,
-    )
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!cancelled && data?.evidenceItems) {
-          setEvidenceMap(data.evidenceItems);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setEvidenceMap({});
-      });
+    setLoadingAllocation(true);
+
+    if (activeReport) {
+      fetch(
+        `/api/periodic-reports/${encodeURIComponent(type)}/${encodeURIComponent(activeReport.periodKey)}`,
+      )
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (cancelled) return;
+          if (data?.evidenceItems) {
+            setEvidenceMap(data.evidenceItems);
+          }
+          if (data?.report?.stats) {
+            setLiveAllocation(data.report.stats);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setEvidenceMap({});
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingAllocation(false);
+        });
+    } else {
+      setEvidenceMap({});
+      fetch(
+        `/api/periodic-reports/${encodeURIComponent(type)}/${encodeURIComponent(activeKey)}/allocation`,
+      )
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (!cancelled && data?.stats) {
+            setLiveAllocation(data.stats);
+          }
+        })
+        .catch(() => {
+          // Ignore transient network errors
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingAllocation(false);
+        });
+    }
 
     return () => {
       cancelled = true;
     };
-  }, [type, activeReport?.periodKey, activeReport?.updatedAt]);
+  }, [type, activeKey, activeReport?.periodKey, activeReport?.updatedAt]);
 
   const kw = search.trim().toLowerCase();
   const filteredReports = kw
@@ -156,6 +190,8 @@ export function PeriodicReportsView({
     }
   };
 
+  const effectiveStats = liveAllocation || activeReport?.stats || null;
+
   let detailPane;
   if (activeReport) {
     const timeStr = activeReport.updatedAt
@@ -167,8 +203,7 @@ export function PeriodicReportsView({
           hour12: false,
         })
       : '';
-    const stats = activeReport.stats;
-    const projectSlices = stats?.projectSlices || [];
+    const stats = effectiveStats;
     const highlights = activeReport.highlights || [];
     const exportHref = `/api/periodic-reports/${encodeURIComponent(type)}/${encodeURIComponent(activeReport.periodKey)}/export.md`;
 
@@ -203,45 +238,12 @@ export function PeriodicReportsView({
       </div>
 
       <div class="reports-detail-body periodic-detail-body">
-        ${projectSlices.length > 0 &&
-        html`
-          <div class="period-alloc-card">
-            <div class="period-alloc-head">
-              <span class="period-section-label">项目工时投入分布</span>
-              <span class="view-meta">
-                累计 ${formatMinutesShort(stats.allocatedMinutes)}
-              </span>
-            </div>
-            <div class="period-alloc-bar">
-              ${projectSlices.slice(0, 8).map(
-                (s) => html`
-                  <div
-                    key=${s.key}
-                    class="period-alloc-seg"
-                    style="width:${Math.max(2, Math.round(s.ratio * 1000) / 10)}%; background:${getProjectDotColor(s.key)};"
-                    title="${s.key}：${formatMinutesShort(s.minutes)}（${Math.round(s.ratio * 100)}%）"
-                  ></div>
-                `,
-              )}
-            </div>
-            <div class="period-alloc-legend">
-              ${projectSlices.slice(0, 6).map(
-                (s) => html`
-                  <span key=${s.key} class="period-alloc-chip">
-                    <span
-                      class="gantt-lane-dot"
-                      style="background:${getProjectDotColor(s.key)};"
-                    ></span>
-                    <span>${s.key}</span>
-                    <span class="view-meta">
-                      ${formatMinutesShort(s.minutes)} (${Math.round(s.ratio * 100)}%)
-                    </span>
-                  </span>
-                `,
-              )}
-            </div>
-          </div>
-        `}
+        <${PeriodicAllocationCard}
+          type=${type}
+          periodKey=${activeReport.periodKey}
+          stats=${effectiveStats}
+          loading=${loadingAllocation}
+        />
 
         <div class="periodic-section">
           <div class="periodic-section-head">
@@ -372,12 +374,37 @@ export function PeriodicReportsView({
   } else if (activeKey) {
     const meta = periodMetaMap.get(activeKey);
     detailPane = html`
-      <div class="reports-detail-body" style="display:flex; align-items:center; justify-content:center;">
-        <div class="empty-state" style="max-width:460px; border:none;">
+      <div class="reports-detail-head">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span class="view-title">${activeKey}</span>
+          ${meta &&
+          html`
+            <span class="pill mono">${meta.startDate} ~ ${meta.endDate}</span>
+            <span class="pill">${meta.itemCount} 条有效记录</span>
+          `}
+          ${effectiveStats &&
+          html`
+            <span class="pill">
+              净活跃 ${formatMinutesShort(effectiveStats.activeMinutes)} · ${effectiveStats.activeDays} 天
+            </span>
+          `}
+          <span class="pill status-draft">未生成</span>
+        </div>
+      </div>
+
+      <div class="reports-detail-body periodic-detail-body">
+        <${PeriodicAllocationCard}
+          type=${type}
+          periodKey=${activeKey}
+          stats=${effectiveStats}
+          loading=${loadingAllocation}
+        />
+
+        <div class="empty-state" style="max-width:520px; margin:4px auto 0;">
           <p>
             ${activeKey}
             ${meta ? `（${meta.startDate} ~ ${meta.endDate} · ${meta.itemCount} 条有效记录）` : ''}
-            尚未生成${typeLabel}
+            尚未生成${typeLabel}正文与工作亮点
           </p>
           <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:center;">
             <button

@@ -3089,6 +3089,108 @@ a.btn.sm {
   color: var(--text);
 }
 
+.period-alloc-panel {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 13px 15px;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.period-drill-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px 2px 9px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  color: var(--accent-text);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.period-alloc-body {
+  display: grid;
+  grid-template-columns: 176px minmax(240px, 1fr) minmax(220px, 280px);
+  gap: 16px;
+  align-items: center;
+}
+
+.period-alloc-body.loading {
+  opacity: 0.6;
+}
+
+.period-alloc-body .alloc-slice-list {
+  grid-template-columns: 1fr;
+}
+
+.period-alloc-breakdown-col {
+  border-left: 1px solid var(--border);
+  padding-left: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.period-alloc-bars {
+  display: grid;
+  gap: 5px;
+  align-items: end;
+}
+
+.alloc-day-bar-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.alloc-day-bar-btn:disabled:hover {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-secondary);
+}
+
+.alloc-day-fill.stacked {
+  display: flex;
+  flex-direction: column;
+  background: transparent;
+  gap: 1px;
+}
+
+.alloc-stack-seg {
+  width: 100%;
+  min-height: 2px;
+}
+
+.alloc-day-sub {
+  font-size: 9.5px;
+  font-family: var(--font-mono);
+  color: var(--text-dim);
+  line-height: 1.1;
+}
+
+@media (max-width: 1120px) {
+  .period-alloc-body {
+    grid-template-columns: 176px 1fr;
+  }
+  .period-alloc-breakdown-col {
+    grid-column: 1 / -1;
+    border-left: none;
+    border-top: 1px solid var(--border);
+    padding-left: 0;
+    padding-top: 10px;
+  }
+}
+
+@media (max-width: 720px) {
+  .period-alloc-body {
+    grid-template-columns: 1fr;
+  }
+}
+
 .periodic-section {
   display: flex;
   flex-direction: column;

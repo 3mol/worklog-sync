@@ -407,6 +407,15 @@ export async function generateWeeklyReportAndHighlights(
         category: s.key,
         ratioPercent: Math.round(s.ratio * 100),
       })),
+      dailyRhythm: (input.stats.dailyBreakdown ?? [])
+        .filter((d) => d.itemCount > 0)
+        .map((d) => ({
+          date: d.date,
+          activeHours: Number((d.activeMinutes / 60).toFixed(1)),
+          itemCount: d.itemCount,
+          topProject: d.topProject,
+          topCategory: d.categorySlices[0]?.key ?? null,
+        })),
     },
     weeklyReview: input.weeklyReview
       ? {
@@ -484,6 +493,20 @@ export async function generateMonthlyReportAndHighlights(
         category: s.key,
         ratioPercent: Math.round(s.ratio * 100),
       })),
+      weeklyRhythm: (input.stats.weeklyBreakdown ?? [])
+        .filter((w) => w.itemCount > 0)
+        .map((w) => ({
+          weekKey: w.weekKey,
+          dateRange: `${w.startDate} ~ ${w.endDate}`,
+          activeDays: w.activeDays,
+          activeHours: Number((w.activeMinutes / 60).toFixed(1)),
+          itemCount: w.itemCount,
+          topProjects: w.projectSlices.slice(0, 3).map((s) => ({
+            project: s.key,
+            ratioPercent: Math.round(s.ratio * 100),
+          })),
+          topCategory: w.categorySlices[0]?.key ?? null,
+        })),
     },
     weeklyReports: input.weeklyReports.map((wr) => ({
       weekKey: wr.periodKey,
@@ -523,7 +546,7 @@ export async function generateMonthlyReportAndHighlights(
     '  ]',
     '}',
     '撰写要求：',
-    '1. reportMarkdown 使用结构化中文 Markdown（使用 ## 小标题：## 本月核心产出、## 重点项目进展与投入、## 关键突破与沉淀、## 下月重点），将跨周推进的同一主线任务合并为完整成果，过滤零散杂活，控制在 500~950 字之间。',
+    '1. reportMarkdown 使用结构化中文 Markdown（使用 ## 小标题：## 本月核心产出、## 重点项目进展与投入、## 关键突破与沉淀、## 下月重点），将跨周推进的同一主线任务合并为完整成果，可结合 stats.weeklyRhythm 体现各周重心变化（即使部分周次未单独生成周报），过滤零散杂活，控制在 500~950 字之间。',
     '2. highlights 提炼 3~6 条最具代表性的月度里程碑亮点，可结合 weeklyReports 中已识别的亮点进一步合并升华。',
     '3. evidenceItemIds 只能填入输入 representativeItems 或 weeklyReports 中在当月真实存在的整数 id，绝不能编造 id。',
   ].join('\n');

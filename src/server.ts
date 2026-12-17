@@ -57,6 +57,8 @@ import {
   renderWeeklyReviewMarkdown,
 } from './services/weekly-review.js';
 import {
+  computePeriodAllocation,
+  hydratePeriodicReportStats,
   PeriodValidationError,
   renderPeriodicReportExportMarkdown,
   resolvePeriodBounds,
@@ -1129,6 +1131,23 @@ app.get('/api/periodic-reports/:type/:periodKey/export.md', (c) => {
   });
 });
 
+app.get('/api/periodic-reports/:type/:periodKey/allocation', (c) => {
+  const periodType = parsePeriodTypeParam(c.req.param('type'));
+  if (!periodType) {
+    return c.json({ error: 'type 必须为 week 或 month' }, 400);
+  }
+  const periodKey = c.req.param('periodKey');
+  try {
+    return c.json(computePeriodAllocation(db, periodType, periodKey));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (err instanceof PeriodValidationError) {
+      return c.json({ error: msg }, 400);
+    }
+    return c.json({ error: msg }, 500);
+  }
+});
+
 app.get('/api/periodic-reports/:type/:periodKey', (c) => {
   const periodType = parsePeriodTypeParam(c.req.param('type'));
   if (!periodType) {
@@ -1145,9 +1164,10 @@ app.get('/api/periodic-reports/:type/:periodKey', (c) => {
   if (!report) {
     return c.json({ error: '未找到对应周期报告' }, 404);
   }
+  const hydrated = hydratePeriodicReportStats(db, report);
   return c.json({
-    report,
-    evidenceItems: resolveEvidenceItemsMap(report.highlights),
+    report: hydrated,
+    evidenceItems: resolveEvidenceItemsMap(hydrated.highlights),
   });
 });
 

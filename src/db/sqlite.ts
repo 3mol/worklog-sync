@@ -1718,6 +1718,8 @@ export class WorklogDatabase {
         projectSlices: Array.isArray(parsed.projectSlices) ? parsed.projectSlices : [],
         categorySlices: Array.isArray(parsed.categorySlices) ? parsed.categorySlices : [],
         sourceSlices: Array.isArray(parsed.sourceSlices) ? parsed.sourceSlices : [],
+        dailyBreakdown: Array.isArray(parsed.dailyBreakdown) ? parsed.dailyBreakdown : undefined,
+        weeklyBreakdown: Array.isArray(parsed.weeklyBreakdown) ? parsed.weeklyBreakdown : undefined,
       };
     } catch {
       return null;
