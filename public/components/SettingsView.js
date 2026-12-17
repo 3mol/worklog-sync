@@ -21,6 +21,8 @@ const SECTIONS = [
 const OPERATION_LABELS = {
   timeline_analyze: '时间线分析',
   daily_report: '每日日报',
+  weekly_report: '每周周报',
+  monthly_report: '每月月报',
   review_suggest: '周复盘选题',
   review_draft: '周复盘草稿',
 };

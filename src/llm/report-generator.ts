@@ -1,4 +1,3 @@
-import OpenAI from 'openai';
 import { z } from 'zod';
 import type {
   PeriodicReportRecord,
@@ -10,7 +9,12 @@ import {
   type PeriodStatsSummary,
 } from '../services/analytics.js';
 import type { WeeklyReview } from '../services/weekly-review.js';
-import type { SummarizerConfig } from './summarizer.js';
+import {
+  createOpenAIClient,
+  extractTokenUsage,
+  type LlmTokenUsage,
+  type SummarizerConfig,
+} from './summarizer.js';
 
 const HighlightItemSchema = z.object({
   title: z.string().trim().min(1),
@@ -31,6 +35,7 @@ export interface GeneratedPeriodicReport {
   reportMarkdown: string;
   highlights: WorkHighlight[];
   usedLlm: boolean;
+  usage?: LlmTokenUsage;
 }
 
 export interface WeeklyReportInput {
@@ -312,6 +317,66 @@ function summarizeItemsForPrompt(items: TimelineItem[], limit: number) {
     .map(({ score: _score, ...rest }) => rest);
 }
 
+async function callPeriodicReportLlm(params: {
+  label: '周报' | '月报';
+  systemPrompt: string;
+  userContent: string;
+  llmConfig: SummarizerConfig;
+  items: TimelineItem[];
+  itemMap: Map<number, TimelineItem & { durationMinutes: number }>;
+  maxHighlights: number;
+  fallbackHighlightCount: number;
+  buildFallback: () => GeneratedPeriodicReport;
+}): Promise<GeneratedPeriodicReport> {
+  const client = createOpenAIClient(params.llmConfig);
+  const startedAt = Date.now();
+  let usage: LlmTokenUsage | undefined;
+
+  try {
+    const completion = await client.chat.completions.create({
+      model: params.llmConfig.model,
+      temperature: 0.25,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: params.systemPrompt },
+        { role: 'user', content: params.userContent },
+      ],
+    });
+
+    usage = extractTokenUsage(
+      completion.usage,
+      completion.model || params.llmConfig.model,
+      startedAt,
+    );
+
+    const rawText = completion.choices[0]?.message?.content ?? '';
+    const parsedJson = JSON.parse(rawText);
+    const parsed = PeriodicReportOutputSchema.safeParse(parsedJson);
+    if (!parsed.success) {
+      console.warn(`[llm] ${params.label}结构校验失败，已回退到本地规则生成`);
+      return { ...params.buildFallback(), usage };
+    }
+
+    const highlights = sanitizeHighlights(
+      parsed.data.highlights,
+      params.itemMap,
+      params.maxHighlights,
+    );
+    return {
+      reportMarkdown: parsed.data.reportMarkdown,
+      highlights:
+        highlights.length > 0
+          ? highlights
+          : buildFallbackHighlights(params.items, params.fallbackHighlightCount),
+      usedLlm: true,
+      usage,
+    };
+  } catch (err) {
+    console.warn(`[llm] 生成${params.label}失败，已回退到本地规则生成:`, err);
+    return { ...params.buildFallback(), usage };
+  }
+}
+
 export async function generateWeeklyReportAndHighlights(
   input: WeeklyReportInput,
   llmConfig: SummarizerConfig,
@@ -323,11 +388,6 @@ export async function generateWeeklyReportAndHighlights(
   if (!llmConfig.apiKey) {
     return fallbackWeeklyReport(input);
   }
-
-  const client = new OpenAI({
-    apiKey: llmConfig.apiKey,
-    baseURL: llmConfig.baseUrl,
-  });
 
   const itemMap = buildItemDurationMap(input.items);
   const promptPayload = {
@@ -381,38 +441,17 @@ export async function generateWeeklyReportAndHighlights(
     '3. evidenceItemIds 只能填入输入 items 中真实存在的整数 id，绝不能编造不存在的 id。',
   ].join('\n');
 
-  try {
-    const completion = await client.chat.completions.create({
-      model: llmConfig.model,
-      temperature: 0.25,
-      response_format: { type: 'json_object' },
-      messages: [
-        { role: 'system', content: systemPrompt },
-        {
-          role: 'user',
-          content: `请基于以下本周工作数据生成周报与工作亮点：\n${JSON.stringify(promptPayload, null, 2)}`,
-        },
-      ],
-    });
-
-    const rawText = completion.choices[0]?.message?.content ?? '';
-    const parsedJson = JSON.parse(rawText);
-    const parsed = PeriodicReportOutputSchema.safeParse(parsedJson);
-    if (!parsed.success) {
-      console.warn('[llm] 周报结构校验失败，已回退到本地规则生成');
-      return fallbackWeeklyReport(input);
-    }
-
-    const highlights = sanitizeHighlights(parsed.data.highlights, itemMap, 5);
-    return {
-      reportMarkdown: parsed.data.reportMarkdown,
-      highlights: highlights.length > 0 ? highlights : buildFallbackHighlights(input.items, 3),
-      usedLlm: true,
-    };
-  } catch (err) {
-    console.warn('[llm] 生成周报失败，已回退到本地规则生成:', err);
-    return fallbackWeeklyReport(input);
-  }
+  return callPeriodicReportLlm({
+    label: '周报',
+    systemPrompt,
+    userContent: `请基于以下本周工作数据生成周报与工作亮点：\n${JSON.stringify(promptPayload, null, 2)}`,
+    llmConfig,
+    items: input.items,
+    itemMap,
+    maxHighlights: 5,
+    fallbackHighlightCount: 3,
+    buildFallback: () => fallbackWeeklyReport(input),
+  });
 }
 
 export async function generateMonthlyReportAndHighlights(
@@ -426,11 +465,6 @@ export async function generateMonthlyReportAndHighlights(
   if (!llmConfig.apiKey) {
     return fallbackMonthlyReport(input);
   }
-
-  const client = new OpenAI({
-    apiKey: llmConfig.apiKey,
-    baseURL: llmConfig.baseUrl,
-  });
 
   const itemMap = buildItemDurationMap(input.items);
   const promptPayload = {
@@ -494,36 +528,15 @@ export async function generateMonthlyReportAndHighlights(
     '3. evidenceItemIds 只能填入输入 representativeItems 或 weeklyReports 中在当月真实存在的整数 id，绝不能编造 id。',
   ].join('\n');
 
-  try {
-    const completion = await client.chat.completions.create({
-      model: llmConfig.model,
-      temperature: 0.25,
-      response_format: { type: 'json_object' },
-      messages: [
-        { role: 'system', content: systemPrompt },
-        {
-          role: 'user',
-          content: `请基于以下本月工作数据生成月报与月度工作亮点：\n${JSON.stringify(promptPayload, null, 2)}`,
-        },
-      ],
-    });
-
-    const rawText = completion.choices[0]?.message?.content ?? '';
-    const parsedJson = JSON.parse(rawText);
-    const parsed = PeriodicReportOutputSchema.safeParse(parsedJson);
-    if (!parsed.success) {
-      console.warn('[llm] 月报结构校验失败，已回退到本地规则生成');
-      return fallbackMonthlyReport(input);
-    }
-
-    const highlights = sanitizeHighlights(parsed.data.highlights, itemMap, 6);
-    return {
-      reportMarkdown: parsed.data.reportMarkdown,
-      highlights: highlights.length > 0 ? highlights : buildFallbackHighlights(input.items, 4),
-      usedLlm: true,
-    };
-  } catch (err) {
-    console.warn('[llm] 生成月报失败，已回退到本地规则生成:', err);
-    return fallbackMonthlyReport(input);
-  }
+  return callPeriodicReportLlm({
+    label: '月报',
+    systemPrompt,
+    userContent: `请基于以下本月工作数据生成月报与月度工作亮点：\n${JSON.stringify(promptPayload, null, 2)}`,
+    llmConfig,
+    items: input.items,
+    itemMap,
+    maxHighlights: 6,
+    fallbackHighlightCount: 4,
+    buildFallback: () => fallbackMonthlyReport(input),
+  });
 }

@@ -240,6 +240,39 @@ test('periodic_reports CRUD, weekly/monthly fallback generation, patch, and expo
     // Validation error on invalid periodKey
     assert.throws(() => resolvePeriodBounds('month', '2026-99'), PeriodValidationError);
     assert.throws(() => resolvePeriodBounds('week', 'bad-week'), PeriodValidationError);
+
+    // Token usage recording for weekly_report and monthly_report
+    db.recordTokenUsage({
+      operation: 'weekly_report',
+      model: 'gpt-4o-mini',
+      targetDate: '2026-W51',
+      promptTokens: 1200,
+      completionTokens: 450,
+      totalTokens: 1650,
+      durationMs: 1800,
+      success: true,
+    });
+    db.recordTokenUsage({
+      operation: 'monthly_report',
+      model: 'gpt-4o-mini',
+      targetDate: '2026-12',
+      promptTokens: 2500,
+      completionTokens: 700,
+      totalTokens: 3200,
+      durationMs: 2600,
+      success: true,
+    });
+    const tokenStats = db.getTokenUsageStats(30, 10);
+    assert.equal(tokenStats.summary.callCount, 2);
+    assert.equal(tokenStats.summary.totalTokens, 4850);
+    assert.equal(
+      tokenStats.byOperation.some((op) => op.operation === 'weekly_report' && op.totalTokens === 1650),
+      true,
+    );
+    assert.equal(
+      tokenStats.byOperation.some((op) => op.operation === 'monthly_report' && op.totalTokens === 3200),
+      true,
+    );
   } finally {
     cleanup();
   }

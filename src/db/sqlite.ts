@@ -96,6 +96,8 @@ export interface TimelineVersionInfo {
 export type TokenUsageOperation =
   | 'timeline_analyze'
   | 'daily_report'
+  | 'weekly_report'
+  | 'monthly_report'
   | 'review_suggest'
   | 'review_draft';
 

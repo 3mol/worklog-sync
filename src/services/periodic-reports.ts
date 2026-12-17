@@ -133,12 +133,25 @@ export async function runPeriodicReport(
               bounds.endDate,
             ),
             weeklyReviews: db.listWeeklyReviewsByDateRange(
-              bounds.startDate,
-              bounds.endDate,
-            ),
-          },
-          llmConfig,
-        );
+            bounds.startDate,
+            bounds.endDate,
+          ),
+        },
+        llmConfig,
+      );
+
+  if (generated.usage) {
+    db.recordTokenUsage({
+      operation: options.periodType === 'week' ? 'weekly_report' : 'monthly_report',
+      model: generated.usage.model,
+      targetDate: bounds.periodKey,
+      promptTokens: generated.usage.promptTokens,
+      completionTokens: generated.usage.completionTokens,
+      totalTokens: generated.usage.totalTokens,
+      durationMs: generated.usage.durationMs,
+      success: generated.usedLlm,
+    });
+  }
 
   let saved = db.upsertPeriodicReport({
     periodType: options.periodType,
