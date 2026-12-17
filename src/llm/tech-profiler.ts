@@ -3,7 +3,11 @@ import type { TimelineItem, WorkHighlight } from '../db/sqlite.js';
 import { computeItemInterval, getMonthKey } from '../services/analytics.js';
 import {
   buildFallbackProfileMeta,
+  capSkillsPerDomain,
+  computeDomainNetActiveMinutes,
   computeLevelFromXp,
+  computeNetActiveMinutes,
+  isBusinessFeatureSkillName,
   type TechDomainKey,
   type TechProfileMeta,
   type TechSkillNode,
@@ -51,7 +55,7 @@ const TechProfileOutputSchema = z.object({
         evidenceItemIds: z.array(z.number().int()).min(1).max(20),
       }),
     )
-    .max(5)
+    .max(3)
     .default([]),
 });
 
@@ -223,9 +227,11 @@ export async function synthesizeTechProfileWithLlm(
     '  ]',
     '}',
     '重要约束：',
-    '1. 仔细检查 candidateSkills 的 sampleTitles：如果某个技能明显是关键词误匹配（如仅用 Claude Code 写后端业务代码本身并不是 AI Agent 开发；出现 token 字样指 LLM Token 而非鉴权），请将其 slug 放入 dropSlugs。',
-    '2. skillAdjustments 请覆盖保留的核心技能，若候选技能的 domain 归类有偏差，请通过 domain 字段纠正到这 6 个主干中最合适的一个。',
-    '3. 若 projectDigest 中有明显核心技术/框架未出现在 candidateSkills 中，可通过 discoveredSkills 补充（最多 5 项），evidenceItemIds 只能填写 representativeItems 中真实存在的整数 id。',
+    '1. 只保留通用、可迁移的工程技术能力或标准技术栈（如 TypeScript、Java / Spring、MySQL、Redis、Kafka、第三方接口集成、架构设计与重构、复杂故障排障、LLM 应用开发等）。',
+    '2. 严禁把具体业务模块、业务平台对接或需求名称当作技术技能！例如「速卖通平台对接」「多仓对接」「订单同步」「商品上架」「XX系统改造」都是业务需求而非技术能力，绝不能输出在 discoveredSkills 或 name 中；外部平台/仓库对接类工作应统一归入通用的「第三方接口集成」。',
+    '3. 仔细检查 candidateSkills 的 sampleTitles：如果某个技能因关键词误匹配（如仅用 Claude Code 写后端业务代码本身并不是 AI Agent 开发；出现 token 字样指 LLM Token 而非鉴权），或属于偶然低价值噪声，请将其 slug 放入 dropSlugs，保持全树精炼在 8~16 个核心技能（每个主干不超过 4 个）。',
+    '4. skillAdjustments 请覆盖保留的核心技能，若候选技能的 domain 归类有偏差，请通过 domain 字段纠正到这 6 个主干中最合适的一个。',
+    '5. 若 projectDigest 中有明显标准技术栈/中间件未出现在 candidateSkills 中，可通过 discoveredSkills 补充（最多 3 项），evidenceItemIds 只能填写 representativeItems 中真实存在的整数 id。',
   ].join('\n');
 
   try {
@@ -269,9 +275,11 @@ export async function synthesizeTechProfileWithLlm(
     refinedNodes = refinedNodes.map((node) => {
       const adj = adjMap.get(node.slug);
       if (!adj) return node;
+      const nextName =
+        adj.name && !isBusinessFeatureSkillName(adj.name) ? adj.name : node.name;
       return {
         ...node,
-        name: adj.name || node.name,
+        name: nextName,
         domain: (adj.domain ?? node.domain) as TechDomainKey,
         summary: adj.summary || node.summary,
       };
@@ -282,16 +290,14 @@ export async function synthesizeTechProfileWithLlm(
     const nowMs = Date.now();
 
     for (const disc of parsed.data.discoveredSkills) {
+      if (isBusinessFeatureSkillName(disc.name)) continue;
       const cleanSlug = disc.slug.toLowerCase().replace(/[^a-z0-9_-]/g, '-');
       if (!cleanSlug || existingSlugSet.has(cleanSlug)) continue;
       const validIds = [...new Set(disc.evidenceItemIds)].filter((id) => itemMap.has(id));
       if (validIds.length === 0) continue;
 
       const matchedItems = validIds.map((id) => itemMap.get(id)!);
-      const totalMinutes = matchedItems.reduce(
-        (sum, it) => sum + computeItemInterval(it).durationMinutes,
-        0,
-      );
+      const totalMinutes = computeNetActiveMinutes(matchedItems);
       const dates = matchedItems.map((it) => it.date).sort();
       const xp = Math.round(totalMinutes + matchedItems.length * 20);
 
@@ -311,21 +317,20 @@ export async function synthesizeTechProfileWithLlm(
       });
       existingSlugSet.add(cleanSlug);
 
-      const byMonth = new Map<string, { minutes: number; itemCount: number }>();
+      const byMonth = new Map<string, TimelineItem[]>();
       for (const it of matchedItems) {
         const mk = getMonthKey(it.date);
-        const cur = byMonth.get(mk) ?? { minutes: 0, itemCount: 0 };
-        cur.minutes += computeItemInterval(it).durationMinutes;
-        cur.itemCount += 1;
-        byMonth.set(mk, cur);
+        const list = byMonth.get(mk) ?? [];
+        list.push(it);
+        byMonth.set(mk, list);
       }
       const sortedMonths = [...byMonth.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-      for (const [idx, [periodKey, stat]] of sortedMonths.entries()) {
+      for (const [idx, [periodKey, monthItems]] of sortedMonths.entries()) {
         refinedPeriodStats.push({
           periodKey,
           skillSlug: cleanSlug,
-          minutes: stat.minutes,
-          itemCount: stat.itemCount,
+          minutes: computeNetActiveMinutes(monthItems),
+          itemCount: monthItems.length,
           isNew: idx === 0,
           updatedAt: nowMs,
         });
@@ -335,9 +340,11 @@ export async function synthesizeTechProfileWithLlm(
     refinedNodes.sort(
       (a, b) => b.xp - a.xp || b.totalMinutes - a.totalMinutes || a.slug.localeCompare(b.slug),
     );
-    refinedPeriodStats.sort(
-      (a, b) => b.periodKey.localeCompare(a.periodKey) || b.minutes - a.minutes,
-    );
+    refinedNodes = capSkillsPerDomain(refinedNodes, 4, 16);
+    const keptSlugs = new Set(refinedNodes.map((n) => n.slug));
+    refinedPeriodStats = refinedPeriodStats
+      .filter((s) => keptSlugs.has(s.skillSlug))
+      .sort((a, b) => b.periodKey.localeCompare(a.periodKey) || b.minutes - a.minutes);
 
     const meta: TechProfileMeta = {
       personaTitle: parsed.data.personaTitle,
@@ -346,6 +353,8 @@ export async function synthesizeTechProfileWithLlm(
       growthSuggestions: parsed.data.growthSuggestions,
       rangeLabel: fallbackMeta.rangeLabel,
       analyzedProjects: fallbackMeta.analyzedProjects,
+      monthlyActiveMinutes: fallbackMeta.monthlyActiveMinutes,
+      domainActiveMinutes: computeDomainNetActiveMinutes(refinedNodes, items),
       totalItemsAnalyzed: fallbackMeta.totalItemsAnalyzed,
       totalMinutesAnalyzed: fallbackMeta.totalMinutesAnalyzed,
       usedLlm: true,

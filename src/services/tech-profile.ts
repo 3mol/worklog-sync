@@ -19,6 +19,7 @@ import {
 export function buildMonthlyEvolution(
   nodes: TechSkillNode[],
   periodStats: ReturnType<WorklogDatabase['listTechSkillPeriodStats']>,
+  monthlyActiveMinutes?: Record<string, number>,
   maxMonths = 6,
 ): MonthlyEvolutionPoint[] {
   if (periodStats.length === 0) return [];
@@ -27,7 +28,7 @@ export function buildMonthlyEvolution(
   const byMonth = new Map<
     string,
     {
-      totalMinutes: number;
+      maxSkillMinutes: number;
       domainMinutes: Record<TechDomainKey, number>;
       newSkills: Array<{ slug: string; name: string; domain: TechDomainKey }>;
     }
@@ -40,7 +41,7 @@ export function buildMonthlyEvolution(
     let entry = byMonth.get(stat.periodKey);
     if (!entry) {
       entry = {
-        totalMinutes: 0,
+        maxSkillMinutes: 0,
         domainMinutes: {
           frontend: 0,
           backend: 0,
@@ -54,7 +55,7 @@ export function buildMonthlyEvolution(
       byMonth.set(stat.periodKey, entry);
     }
 
-    entry.totalMinutes += stat.minutes;
+    entry.maxSkillMinutes = Math.max(entry.maxSkillMinutes, stat.minutes);
     entry.domainMinutes[node.domain] =
       (entry.domainMinutes[node.domain] ?? 0) + stat.minutes;
 
@@ -73,9 +74,9 @@ export function buildMonthlyEvolution(
     .reverse()
     .map(([periodKey, val]) => ({
       periodKey,
-      totalMinutes: val.totalMinutes,
+      totalMinutes: monthlyActiveMinutes?.[periodKey] ?? val.maxSkillMinutes,
       domainMinutes: val.domainMinutes,
-      newSkills: val.newSkills.slice(0, 8),
+      newSkills: val.newSkills.slice(0, 6),
     }));
 }
 
@@ -84,23 +85,44 @@ export function getTechProfileOverview(db: WorklogDatabase): TechProfileOverview
   const periodStats = db.listTechSkillPeriodStats();
   const meta = db.getTechProfileMeta();
 
-  const totalMinutes = nodes.reduce((sum, n) => sum + n.totalMinutes, 0);
-  const branches: TechDomainBranch[] = TECH_DOMAINS.map((def) => {
+  const totalMinutes =
+    meta?.totalMinutesAnalyzed ??
+    nodes.reduce((max, n) => Math.max(max, n.totalMinutes), 0);
+
+  const rawBranches = TECH_DOMAINS.map((def) => {
     const domainNodes = nodes.filter((n) => n.domain === def.key);
-    const branchMinutes = domainNodes.reduce((sum, n) => sum + n.totalMinutes, 0);
     const branchXp = domainNodes.reduce((sum, n) => sum + n.xp, 0);
+    const fallbackMinutes = domainNodes.reduce(
+      (max, n) => Math.max(max, n.totalMinutes),
+      0,
+    );
+    const branchMinutes =
+      meta?.domainActiveMinutes?.[def.key] ?? Math.min(totalMinutes, fallbackMinutes);
     return {
+      def,
+      domainNodes,
+      branchMinutes,
+      branchXp,
+    };
+  });
+
+  const totalBranchWeight = rawBranches.reduce((sum, b) => sum + b.branchMinutes, 0);
+  const branches: TechDomainBranch[] = rawBranches.map(
+    ({ def, domainNodes, branchMinutes, branchXp }) => ({
       key: def.key,
       label: def.label,
       shortLabel: def.shortLabel,
       color: def.color,
       totalMinutes: branchMinutes,
       totalXp: branchXp,
-      ratio: totalMinutes > 0 ? Number((branchMinutes / totalMinutes).toFixed(4)) : 0,
+      ratio:
+        totalBranchWeight > 0
+          ? Number((branchMinutes / totalBranchWeight).toFixed(4))
+          : 0,
       nodeCount: domainNodes.length,
       nodes: domainNodes,
-    };
-  });
+    }),
+  );
 
   return {
     hasData: nodes.length > 0 && meta !== null,
@@ -108,7 +130,11 @@ export function getTechProfileOverview(db: WorklogDatabase): TechProfileOverview
     branches,
     totalMinutes,
     totalSkills: nodes.length,
-    monthlyEvolution: buildMonthlyEvolution(nodes, periodStats),
+    monthlyEvolution: buildMonthlyEvolution(
+      nodes,
+      periodStats,
+      meta?.monthlyActiveMinutes,
+    ),
   };
 }
 

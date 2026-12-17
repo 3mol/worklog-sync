@@ -3248,7 +3248,7 @@ a.btn.sm {
   color: var(--text);
 }
 
-/* Personal Tech Profile & Skill Tree */
+/* Personal Tech Profile & Skill Tree (Single-Screen Cockpit) */
 .tech-profile-empty {
   flex: 1;
   min-height: 0;
@@ -3258,65 +3258,58 @@ a.btn.sm {
   padding: 24px;
 }
 
-.tech-profile-page {
+.tech-profile-cockpit {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding-right: 4px;
+  gap: 10px;
 }
 
-.persona-card,
+.persona-strip,
 .skill-tree-card,
-.skill-detail-card,
-.evolution-card {
+.skill-inspector-card {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 10px;
-  padding: 14px 16px;
+  padding: 12px 14px;
 }
 
-.persona-card {
+.persona-strip {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
 }
 
-.persona-head {
+.persona-strip-top {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
-}
-
-.persona-title-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
 }
 
 .persona-title {
   margin: 0;
-  font-size: 16px;
+  font-size: 15.5px;
   font-weight: 600;
   color: var(--text-strong);
 }
 
-.persona-focus {
-  margin: 0;
-  font-size: 13px;
-  color: var(--text-secondary);
-  line-height: 1.5;
+.persona-strip-strengths {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
-.persona-meta-grid {
-  display: grid;
-  grid-template-columns: 1.2fr 1fr;
-  gap: 12px;
+.persona-focus {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.55;
 }
 
 .persona-meta-box {
@@ -3326,7 +3319,7 @@ a.btn.sm {
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
 }
 
 .persona-meta-label {
@@ -3345,8 +3338,8 @@ a.btn.sm {
 }
 
 .persona-strength-chip {
-  font-size: 12px;
-  padding: 4px 9px;
+  font-size: 11.5px;
+  padding: 3px 8px;
   border-radius: 6px;
   background: var(--surface-2);
   border: 1px solid var(--border);
@@ -3365,30 +3358,34 @@ a.btn.sm {
 }
 
 .tech-profile-grid {
+  flex: 1;
+  min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr);
-  gap: 14px;
-  align-items: start;
+  grid-template-columns: minmax(0, 1.65fr) minmax(320px, 1fr);
+  gap: 12px;
+  align-items: stretch;
 }
 
 .skill-tree-card {
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .skill-tree-head {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
 .domain-filter-pills {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: wrap;
 }
 
@@ -3420,8 +3417,13 @@ a.btn.sm {
 }
 
 .skill-tree-svg-wrap {
+  flex: 1;
+  min-height: 0;
   width: 100%;
-  overflow-x: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--bg);
@@ -3430,7 +3432,7 @@ a.btn.sm {
 .skill-tree-svg {
   display: block;
   width: 100%;
-  min-width: 680px;
+  max-height: 100%;
   height: auto;
 }
 
@@ -3443,13 +3445,13 @@ a.btn.sm {
 }
 
 .tree-trunk-title {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   fill: var(--text-strong);
 }
 
 .tree-trunk-sub {
-  font-size: 11px;
+  font-size: 10.5px;
   fill: var(--text-dim);
   font-family: var(--font-mono);
 }
@@ -3461,18 +3463,13 @@ a.btn.sm {
 }
 
 .tree-hub-sub {
-  font-size: 10.5px;
+  font-size: 10px;
   fill: var(--text-dim);
   font-family: var(--font-mono);
 }
 
-.tree-hub-extra {
-  font-size: 10px;
-  fill: var(--text-dim);
-}
-
 .tree-leaf-lvl {
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 700;
   fill: var(--text-strong);
   font-family: var(--font-mono);
@@ -3490,75 +3487,37 @@ a.btn.sm {
   fill: var(--text-strong);
 }
 
-.skill-branch-tray {
-  border-top: 1px solid var(--border);
-  padding-top: 10px;
+.skill-inspector-card {
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
+  overflow: hidden;
 }
 
-.skill-branch-tray-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12.5px;
-  color: var(--text-strong);
-}
-
-.skill-chip-tray {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.skill-tray-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--text);
-  font-family: inherit;
-  font-size: 12px;
-  padding: 5px 10px;
-  border-radius: 7px;
-  cursor: pointer;
-}
-
-.skill-tray-chip:hover {
-  background: var(--surface-hover);
-}
-
-.skill-tray-chip.active {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent-text);
-}
-
-.skill-detail-card {
+.skill-inspector-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+  padding-right: 2px;
 }
 
 .skill-detail-title {
   margin: 0;
-  font-size: 15.5px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--text-strong);
 }
 
-.skill-detail-span {
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
 .skill-detail-note {
-  font-size: 13px;
-  line-height: 1.6;
+  flex-shrink: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
   color: var(--text);
-  padding: 10px 12px;
+  padding: 9px 11px;
   border-radius: 8px;
   background: var(--bg);
   border: 1px solid var(--border);
@@ -3567,15 +3526,13 @@ a.btn.sm {
 .skill-evidence-section {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
 }
 
 .evidence-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 360px;
-  overflow-y: auto;
 }
 
 .evidence-row {
@@ -3585,7 +3542,7 @@ a.btn.sm {
   background: var(--bg);
   color: var(--text);
   border-radius: 8px;
-  padding: 9px 11px;
+  padding: 8px 10px;
   font-family: inherit;
   cursor: pointer;
   display: flex;
@@ -3610,7 +3567,7 @@ a.btn.sm {
   font-size: 12.5px;
   font-weight: 600;
   color: var(--text-strong);
-  line-height: 1.4;
+  line-height: 1.35;
 }
 
 .evidence-row-project {
@@ -3621,42 +3578,38 @@ a.btn.sm {
   color: var(--text-secondary);
 }
 
-.evolution-card {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
 .evolution-list {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
-.evolution-row {
-  display: grid;
-  grid-template-columns: 74px minmax(0, 1fr) 64px;
-  gap: 12px;
-  align-items: start;
+.evolution-row-compact {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.evolution-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .evolution-month {
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--text);
-  padding-top: 2px;
-}
-
-.evolution-bar-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
+  color: var(--text-strong);
 }
 
 .evolution-bar {
   display: flex;
-  height: 10px;
+  height: 9px;
   border-radius: 999px;
   overflow: hidden;
   background: var(--surface-2);
@@ -3670,15 +3623,24 @@ a.btn.sm {
   gap: 6px;
 }
 
-.evolution-hours {
-  text-align: right;
-  font-size: 12px;
-  padding-top: 2px;
-}
-
 @media (max-width: 960px) {
-  .persona-meta-grid,
+  .tech-profile-cockpit {
+    overflow-y: auto;
+  }
   .tech-profile-grid {
+    flex: none;
     grid-template-columns: 1fr;
+  }
+  .skill-tree-svg-wrap {
+    overflow-x: auto;
+  }
+  .skill-tree-svg {
+    min-width: 580px;
+  }
+  .skill-inspector-card {
+    overflow: visible;
+  }
+  .skill-inspector-body {
+    overflow: visible;
   }
 }

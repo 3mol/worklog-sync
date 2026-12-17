@@ -1,5 +1,5 @@
 import type { RawActivityRecord, TimelineItem } from '../db/sqlite.js';
-import { computeItemInterval, getMonthKey } from './analytics.js';
+import { computeItemInterval, getMonthKey, mergeIntervalMinutes } from './analytics.js';
 
 export type TechDomainKey =
   | 'frontend'
@@ -93,6 +93,8 @@ export interface TechProfileMeta {
   growthSuggestions: string[];
   rangeLabel: string;
   analyzedProjects: string[];
+  monthlyActiveMinutes?: Record<string, number>;
+  domainActiveMinutes?: Record<TechDomainKey, number>;
   totalItemsAnalyzed: number;
   totalMinutesAnalyzed: number;
   usedLlm: boolean;
@@ -324,11 +326,11 @@ const SKILL_CATALOG: SkillCatalogEntry[] = [
     defaultSummary: '编写安装运维脚本与 Systemd 服务配置，提升部署可靠性。',
   },
   {
-    slug: 'feishu-integration',
-    name: '飞书生态集成',
-    domain: 'devops',
-    patterns: [/飞书|feishu|lark|多维表格|bitable|群机器人|卡片推送/i],
-    defaultSummary: '深度打通飞书开放平台多维表格 API 与群机器人交互卡片。',
+    slug: 'third-party-api',
+    name: '第三方接口集成',
+    domain: 'backend',
+    patterns: [/飞书|feishu|lark|多维表格|bitable|开放平台|webhook|\bsdk\b|三方|外部接口|平台对接|仓.*对接/i],
+    defaultSummary: '对接第三方开放平台、Webhook 回调、SDK 与外部系统数据同步。',
   },
 
   // AI Engineering
@@ -417,6 +419,98 @@ export function computeLevelFromXp(xp: number): number {
   return 1;
 }
 
+export function isBusinessFeatureSkillName(name: string): boolean {
+  const clean = String(name || '').trim();
+  if (!clean || clean === '第三方接口集成') return false;
+  return /对接|业务|需求|改造|功能|模块|项目|订单|商品|物流|仓库|多仓|速卖通|淘宝|拼多多|京东|抖音|亚马逊|跨境|商城|支付渠道|审批流|上架|履约|售后|库存/.test(
+    clean,
+  );
+}
+
+export function computeNetActiveMinutes(
+  items: Array<Pick<TimelineItem, 'date' | 'startTime' | 'endTime'>>,
+): number {
+  if (items.length === 0) return 0;
+  const dayIntervals = new Map<string, Array<[number, number]>>();
+  for (const item of items) {
+    const { startMin, endMin } = computeItemInterval(item);
+    const list = dayIntervals.get(item.date) ?? [];
+    list.push([startMin, endMin]);
+    dayIntervals.set(item.date, list);
+  }
+  let total = 0;
+  for (const intervals of dayIntervals.values()) {
+    total += mergeIntervalMinutes(intervals);
+  }
+  return total;
+}
+
+export function computeMonthlyNetActiveMinutes(
+  items: Array<Pick<TimelineItem, 'date' | 'startTime' | 'endTime'>>,
+): Record<string, number> {
+  const byMonth = new Map<string, Array<Pick<TimelineItem, 'date' | 'startTime' | 'endTime'>>>();
+  for (const item of items) {
+    const mk = getMonthKey(item.date);
+    const list = byMonth.get(mk) ?? [];
+    list.push(item);
+    byMonth.set(mk, list);
+  }
+  const out: Record<string, number> = {};
+  for (const [mk, list] of byMonth.entries()) {
+    out[mk] = computeNetActiveMinutes(list);
+  }
+  return out;
+}
+
+export function computeDomainNetActiveMinutes(
+  nodes: TechSkillNode[],
+  items: TimelineItem[],
+): Record<TechDomainKey, number> {
+  const itemById = new Map(items.map((i) => [i.id, i]));
+  const result: Record<TechDomainKey, number> = {
+    frontend: 0,
+    backend: 0,
+    data: 0,
+    devops: 0,
+    ai_engineering: 0,
+    architecture: 0,
+  };
+
+  for (const domain of TECH_DOMAINS) {
+    const uniqueIds = new Set<number>();
+    for (const node of nodes) {
+      if (node.domain === domain.key) {
+        for (const id of node.sampleItemIds) {
+          uniqueIds.add(id);
+        }
+      }
+    }
+    const domainItems = [...uniqueIds]
+      .map((id) => itemById.get(id))
+      .filter((it): it is TimelineItem => Boolean(it));
+    result[domain.key] = computeNetActiveMinutes(domainItems);
+  }
+
+  return result;
+}
+
+export function capSkillsPerDomain(
+  nodes: TechSkillNode[],
+  maxPerDomain: number,
+  maxTotal: number,
+): TechSkillNode[] {
+  const domainCounts = new Map<TechDomainKey, number>();
+  const kept: TechSkillNode[] = [];
+  for (const node of nodes) {
+    const cnt = domainCounts.get(node.domain) ?? 0;
+    if (cnt >= maxPerDomain) continue;
+    kept.push(node);
+    domainCounts.set(node.domain, cnt + 1);
+    if (kept.length >= maxTotal) break;
+  }
+  return kept;
+}
+
 export function extractRuleBasedSkills(
   items: TimelineItem[],
   _rawActivities: RawActivityRecord[] = [],
@@ -431,30 +525,37 @@ export function extractRuleBasedSkills(
 
   interface SkillAcc {
     entry: SkillCatalogEntry;
-    totalMinutes: number;
     evidenceCount: number;
     firstSeenDate: string;
     lastSeenDate: string;
     itemScores: Array<{ id: number; score: number }>;
-    byMonth: Map<string, { minutes: number; itemCount: number }>;
+    dayIntervals: Map<string, Array<[number, number]>>;
+    monthDayIntervals: Map<string, Map<string, Array<[number, number]>>>;
+    monthItemCounts: Map<string, number>;
   }
 
   const accMap = new Map<string, SkillAcc>();
 
   for (const item of items) {
-    const { durationMinutes } = computeItemInterval(item);
+    const { startMin, endMin, durationMinutes } = computeItemInterval(item);
     const monthKey = getMonthKey(item.date);
     const text = `${item.project} ${item.touchedProjects.join(' ')} ${item.title} ${item.summary} ${item.category}`;
 
-    const matched: SkillCatalogEntry[] = [];
+    const rankedMatches: Array<{ entry: SkillCatalogEntry; priority: number }> = [];
     for (const entry of SKILL_CATALOG) {
-      const hitPattern = entry.patterns.some((re) => re.test(text));
+      const patternHits = entry.patterns.filter((re) => re.test(text)).length;
       const hitCategory = entry.categoryMatch ? entry.categoryMatch.test(item.category) : false;
       const hitSource = entry.sourceMatch ? entry.sourceMatch.test(item.source) : false;
-      if (hitPattern || hitCategory || hitSource) {
-        matched.push(entry);
+      if (patternHits > 0 || hitCategory || hitSource) {
+        rankedMatches.push({
+          entry,
+          priority: patternHits * 10 + (hitCategory ? 3 : 0) + (hitSource ? 2 : 0),
+        });
       }
     }
+
+    rankedMatches.sort((a, b) => b.priority - a.priority);
+    const matched = rankedMatches.slice(0, 5).map((m) => m.entry);
 
     // Fallback strictly by explicit category/git-source; never force unrelated work into AI skills
     if (matched.length === 0) {
@@ -477,17 +578,17 @@ export function extractRuleBasedSkills(
       if (!acc) {
         acc = {
           entry,
-          totalMinutes: 0,
           evidenceCount: 0,
           firstSeenDate: item.date,
           lastSeenDate: item.date,
           itemScores: [],
-          byMonth: new Map(),
+          dayIntervals: new Map(),
+          monthDayIntervals: new Map(),
+          monthItemCounts: new Map(),
         };
         accMap.set(entry.slug, acc);
       }
 
-      acc.totalMinutes += durationMinutes;
       acc.evidenceCount += 1;
       if (item.date < acc.firstSeenDate) acc.firstSeenDate = item.date;
       if (item.date > acc.lastSeenDate) acc.lastSeenDate = item.date;
@@ -496,18 +597,33 @@ export function extractRuleBasedSkills(
         score: durationMinutes + (item.status === 'reported' ? 20 : 0),
       });
 
-      const mStat = acc.byMonth.get(monthKey) ?? { minutes: 0, itemCount: 0 };
-      mStat.minutes += durationMinutes;
-      mStat.itemCount += 1;
-      acc.byMonth.set(monthKey, mStat);
+      const dList = acc.dayIntervals.get(item.date) ?? [];
+      dList.push([startMin, endMin]);
+      acc.dayIntervals.set(item.date, dList);
+
+      let mMap = acc.monthDayIntervals.get(monthKey);
+      if (!mMap) {
+        mMap = new Map();
+        acc.monthDayIntervals.set(monthKey, mMap);
+      }
+      const mdList = mMap.get(item.date) ?? [];
+      mdList.push([startMin, endMin]);
+      mMap.set(item.date, mdList);
+
+      acc.monthItemCounts.set(monthKey, (acc.monthItemCounts.get(monthKey) ?? 0) + 1);
     }
   }
 
-  const nodes: TechSkillNode[] = [];
-  const periodStats: TechSkillPeriodStat[] = [];
+  let nodes: TechSkillNode[] = [];
+  const rawPeriodStats: TechSkillPeriodStat[] = [];
 
   for (const acc of accMap.values()) {
-    const xp = Math.round(acc.totalMinutes + acc.evidenceCount * 20);
+    let netMinutes = 0;
+    for (const intervals of acc.dayIntervals.values()) {
+      netMinutes += mergeIntervalMinutes(intervals);
+    }
+
+    const xp = Math.round(netMinutes + acc.evidenceCount * 20);
     const level = computeLevelFromXp(xp);
 
     const uniqueItemIds: number[] = [];
@@ -517,7 +633,7 @@ export function extractRuleBasedSkills(
       if (seenIds.has(ev.id)) continue;
       seenIds.add(ev.id);
       uniqueItemIds.push(ev.id);
-      if (uniqueItemIds.length >= 10) break;
+      if (uniqueItemIds.length >= 20) break;
     }
 
     nodes.push({
@@ -526,7 +642,7 @@ export function extractRuleBasedSkills(
       domain: acc.entry.domain,
       level,
       xp,
-      totalMinutes: acc.totalMinutes,
+      totalMinutes: netMinutes,
       evidenceCount: acc.evidenceCount,
       firstSeenDate: acc.firstSeenDate,
       lastSeenDate: acc.lastSeenDate,
@@ -535,13 +651,19 @@ export function extractRuleBasedSkills(
       updatedAt: nowMs,
     });
 
-    const sortedMonths = [...acc.byMonth.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-    for (const [idx, [periodKey, stat]] of sortedMonths.entries()) {
-      periodStats.push({
+    const sortedMonths = [...acc.monthDayIntervals.entries()].sort((a, b) =>
+      a[0].localeCompare(b[0]),
+    );
+    for (const [idx, [periodKey, dayMap]] of sortedMonths.entries()) {
+      let monthNet = 0;
+      for (const intervals of dayMap.values()) {
+        monthNet += mergeIntervalMinutes(intervals);
+      }
+      rawPeriodStats.push({
         periodKey,
         skillSlug: acc.entry.slug,
-        minutes: stat.minutes,
-        itemCount: stat.itemCount,
+        minutes: monthNet,
+        itemCount: acc.monthItemCounts.get(periodKey) ?? 0,
         isNew: idx === 0,
         updatedAt: nowMs,
       });
@@ -549,9 +671,20 @@ export function extractRuleBasedSkills(
   }
 
   nodes.sort((a, b) => b.xp - a.xp || b.totalMinutes - a.totalMinutes || a.slug.localeCompare(b.slug));
-  periodStats.sort(
-    (a, b) => b.periodKey.localeCompare(a.periodKey) || b.minutes - a.minutes,
-  );
+
+  // Prune one-off low-signal noise when dataset is substantial
+  if (items.length >= 8) {
+    const strong = nodes.filter((n) => n.evidenceCount >= 2 || n.totalMinutes >= 45);
+    if (strong.length >= 6) {
+      nodes = strong;
+    }
+  }
+
+  nodes = capSkillsPerDomain(nodes, 4, 18);
+  const keptSlugs = new Set(nodes.map((n) => n.slug));
+  const periodStats = rawPeriodStats
+    .filter((s) => keptSlugs.has(s.skillSlug))
+    .sort((a, b) => b.periodKey.localeCompare(a.periodKey) || b.minutes - a.minutes);
 
   return { nodes, periodStats };
 }
@@ -566,18 +699,12 @@ export function buildFallbackProfileMeta(
   },
 ): TechProfileMeta {
   const nowMs = opts?.nowMs ?? Date.now();
-  const domainTotals = new Map<TechDomainKey, number>();
-  for (const d of TECH_DOMAINS) domainTotals.set(d.key, 0);
-  for (const n of nodes) {
-    domainTotals.set(n.domain, (domainTotals.get(n.domain) ?? 0) + n.totalMinutes);
-  }
+  const domainActiveMinutes = computeDomainNetActiveMinutes(nodes, items);
 
-  const rankedDomains = [...domainTotals.entries()]
-    .map(([key, minutes]) => ({
-      def: TECH_DOMAINS.find((d) => d.key === key)!,
-      minutes,
-    }))
-    .sort((a, b) => b.minutes - a.minutes);
+  const rankedDomains = TECH_DOMAINS.map((def) => ({
+    def,
+    minutes: domainActiveMinutes[def.key] ?? 0,
+  })).sort((a, b) => b.minutes - a.minutes);
 
   const primary = rankedDomains[0]?.def;
   const secondary = rankedDomains[1]?.minutes ? rankedDomains[1].def : null;
@@ -591,7 +718,7 @@ export function buildFallbackProfileMeta(
 
   const topSkills = nodes.slice(0, 4);
   const coreStrengths = topSkills.map(
-    (s) => `${s.name}（Lv.${s.level} · 累计 ${(s.totalMinutes / 60).toFixed(1)}h）`,
+    (s) => `${s.name}（Lv.${s.level} · ${(s.totalMinutes / 60).toFixed(1)}h）`,
   );
 
   const sortedDates = items.map((i) => i.date).sort();
@@ -626,10 +753,8 @@ export function buildFallbackProfileMeta(
         )
       : ['各核心技术领域均有稳定沉淀，建议持续提炼跨项目复用方案与周/月度方法论。'];
 
-  const totalMinutesAnalyzed = items.reduce(
-    (sum, item) => sum + computeItemInterval(item).durationMinutes,
-    0,
-  );
+  const totalMinutesAnalyzed = computeNetActiveMinutes(items);
+  const monthlyActiveMinutes = computeMonthlyNetActiveMinutes(items);
 
   return {
     personaTitle,
@@ -638,6 +763,8 @@ export function buildFallbackProfileMeta(
     growthSuggestions,
     rangeLabel,
     analyzedProjects,
+    monthlyActiveMinutes,
+    domainActiveMinutes,
     totalItemsAnalyzed: items.length,
     totalMinutesAnalyzed,
     usedLlm: false,

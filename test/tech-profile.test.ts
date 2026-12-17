@@ -8,6 +8,7 @@ import {
   TECH_DOMAINS,
   computeLevelFromXp,
   extractRuleBasedSkills,
+  isBusinessFeatureSkillName,
 } from '../src/services/tech-profile-rules.js';
 import {
   getSkillEvidence,
@@ -83,11 +84,19 @@ test('computeLevelFromXp and extractRuleBasedSkills detect multi-domain skills a
   assert.equal(slugs.has('sqlite'), true);
   assert.equal(slugs.has('typescript'), true);
   assert.equal(slugs.has('root-cause-debug'), true);
-  assert.equal(slugs.has('feishu-integration'), true);
+  assert.equal(slugs.has('third-party-api'), true);
   assert.equal(slugs.has('testing-quality'), true);
   // Pure SQLite/TypeScript work from claude-code must not pollute AI Agent or MySQL/Postgres
   assert.equal(slugs.has('ai-agent-collab'), false);
   assert.equal(slugs.has('sql-rdbms'), false);
+
+  // Business-feature pseudo-skill filter
+  assert.equal(isBusinessFeatureSkillName('速卖通平台对接'), true);
+  assert.equal(isBusinessFeatureSkillName('多仓对接'), true);
+  assert.equal(isBusinessFeatureSkillName('订单导出模块'), true);
+  assert.equal(isBusinessFeatureSkillName('第三方接口集成'), false);
+  assert.equal(isBusinessFeatureSkillName('Kafka'), false);
+  assert.equal(isBusinessFeatureSkillName('Elasticsearch'), false);
 
   const falsePositiveGuardItems = [
     {
@@ -99,11 +108,21 @@ test('computeLevelFromXp and extractRuleBasedSkills detect multi-domain skills a
       summary: '新增 Spring Boot 订单微服务接口并统计大模型 token 消耗',
       category: '功能开发',
     },
+    {
+      ...sampleItems[0],
+      id: 11,
+      project: 'erp-gateway',
+      touchedProjects: ['erp-gateway'],
+      title: '速卖通平台对接与多仓对接同步',
+      summary: '完成外部平台开放接口与 Webhook 回调联调',
+      category: '功能开发',
+    },
   ];
   const guardRes = extractRuleBasedSkills(falsePositiveGuardItems, []);
   const guardSlugs = new Set(guardRes.nodes.map((n) => n.slug));
   assert.equal(guardSlugs.has('java-spring'), true);
   assert.equal(guardSlugs.has('llm-app'), true);
+  assert.equal(guardSlugs.has('third-party-api'), true);
   assert.equal(guardSlugs.has('react-preact'), false);
   assert.equal(guardSlugs.has('auth-security'), false);
 
@@ -217,6 +236,51 @@ test('refreshTechProfile persists 6 branches, monthly evolution, evidence lookup
       stats.byOperation.some((op) => op.operation === 'tech_profile' && op.totalTokens === 2300),
       true,
     );
+  } finally {
+    cleanup();
+  }
+});
+
+test('overlapping intervals and multi-skill matches never inflate net active minutes', async () => {
+  const { db, cleanup } = createTempDb();
+  try {
+    db.insertTimelineItems([
+      {
+        date: '2026-12-10',
+        startTime: '09:00',
+        endTime: '11:00',
+        project: 'erp',
+        touchedProjects: ['erp'],
+        title: 'TypeScript 与 SQLite 接口开发',
+        summary: '完成 REST API 与单元测试验证',
+        category: '功能开发',
+        source: 'claude-code',
+        selected: true,
+        rawCount: 4,
+      },
+      {
+        date: '2026-12-10',
+        startTime: '10:00',
+        endTime: '12:00',
+        project: 'erp',
+        touchedProjects: ['erp'],
+        title: 'SQLite 索引调优与 REST API 重构',
+        summary: '修复并发请求异常并优化 TypeScript 类型',
+        category: '重构优化',
+        source: 'claude-code',
+        selected: true,
+        rawCount: 4,
+      },
+    ]);
+
+    const overview = await refreshTechProfile(db);
+    // 09:00-11:00 + 10:00-12:00 merged = 180m (3h), NOT 240m * multi-skill count
+    assert.equal(overview.totalMinutes, 180);
+    assert.equal(overview.monthlyEvolution.length, 1);
+    assert.equal(overview.monthlyEvolution[0].totalMinutes, 180);
+    for (const branch of overview.branches) {
+      assert.equal(branch.totalMinutes <= 180, true);
+    }
   } finally {
     cleanup();
   }

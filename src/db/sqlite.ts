@@ -2097,6 +2097,14 @@ export class WorklogDatabase {
         analyzedProjects: Array.isArray(parsed.analyzedProjects)
           ? parsed.analyzedProjects.filter((x): x is string => typeof x === 'string')
           : [],
+        monthlyActiveMinutes:
+          parsed.monthlyActiveMinutes && typeof parsed.monthlyActiveMinutes === 'object'
+            ? (parsed.monthlyActiveMinutes as Record<string, number>)
+            : undefined,
+        domainActiveMinutes:
+          parsed.domainActiveMinutes && typeof parsed.domainActiveMinutes === 'object'
+            ? (parsed.domainActiveMinutes as Record<TechDomainKey, number>)
+            : undefined,
         totalItemsAnalyzed: Number(parsed.totalItemsAnalyzed ?? 0),
         totalMinutesAnalyzed: Number(parsed.totalMinutesAnalyzed ?? 0),
         usedLlm: Boolean(parsed.usedLlm),
