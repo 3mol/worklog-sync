@@ -25,6 +25,16 @@ const SKIP_DIRS = new Set([
   '.venv',
 ]);
 
+export function normalizeGitCommonDirKey(
+  rawPath: string,
+  isWindows = process.platform === 'win32',
+): string {
+  const normalized = rawPath.replace(/\\/g, '/').replace(/\/+$/, '');
+  const wtMatch = normalized.match(/^(.*\/\.git)\/worktrees\/[^/]+$/i);
+  const commonDir = wtMatch ? wtMatch[1] : normalized;
+  return isWindows ? commonDir.toLowerCase() : commonDir;
+}
+
 function findGitRepos(roots: string[], maxDepth = 3): string[] {
   const repos: string[] = [];
   const seenCommonDirs = new Set<string>();
@@ -39,19 +49,17 @@ function findGitRepos(roots: string[], maxDepth = 3): string[] {
 
     const dotGit = path.join(dir, '.git');
     if (fs.existsSync(dotGit)) {
-      let key = dir;
+      let key = normalizeGitCommonDirKey(path.resolve(dir));
       try {
         const stat = fs.statSync(dotGit);
         if (stat.isFile()) {
           const content = fs.readFileSync(dotGit, 'utf-8');
           const m = content.match(/gitdir:\s*(.+)/i);
           if (m) {
-            const gitDir = path.resolve(dir, m[1].trim()).replace(/\\/g, '/');
-            const wtMatch = gitDir.match(/^(.*\/\.git)\/worktrees\/[^/]+$/);
-            key = wtMatch ? wtMatch[1] : gitDir;
+            key = normalizeGitCommonDirKey(path.resolve(dir, m[1].trim()));
           }
         } else {
-          key = dotGit;
+          key = normalizeGitCommonDirKey(path.resolve(dotGit));
         }
       } catch {
         // Fallback to dir path

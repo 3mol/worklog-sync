@@ -94,10 +94,13 @@ function resolveGitRepoNameFromDisk(dirPath: string): string | null {
           const content = fs.readFileSync(dotGit, 'utf-8');
           const m = content.match(/gitdir:\s*(.+)/i);
           if (m) {
-            const gitDir = path.resolve(cur, m[1].trim()).replace(/\\/g, '/');
-            const wtMatch = gitDir.match(/^(.*)\/\.git\/worktrees\/[^/]+$/);
+            const gitDir = path
+              .resolve(cur, m[1].trim())
+              .replace(/\\/g, '/')
+              .replace(/\/+$/, '');
+            const wtMatch = gitDir.match(/^(.*)\/\.git\/worktrees\/[^/]+$/i);
             if (wtMatch) {
-              const name = path.basename(wtMatch[1]);
+              const name = path.posix.basename(wtMatch[1]);
               gitRepoNameCache.set(dirPath, name);
               return name;
             }
@@ -123,19 +126,20 @@ export function normalizeProjectName(projectPath: string): string {
   if (diskRepo) return diskRepo;
 
   // 2. Fallback path rules for remote/deleted worktrees
-  const orcaMatch = normalized.match(/\/orca\/workspaces\/([^/]+)(?:\/|$)/);
+  const orcaMatch = normalized.match(/\/orca\/workspaces\/([^/]+)(?:\/|$)/i);
   if (orcaMatch) return orcaMatch[1];
 
-  const wtMatch = normalized.match(/\/worktrees\/([^/]+)(?:\/|$)/);
+  const wtMatch = normalized.match(/\/worktrees\/([^/]+)(?:\/|$)/i);
   if (wtMatch) return wtMatch[1];
 
-  // 3. Encoded Claude project dir names like -home-user-IdeaProjects-my-repo
-  if (normalized.startsWith('-') && !normalized.includes('/')) {
-    const parts = normalized.split('-').filter(Boolean);
+  // 3. Encoded Claude project dir names (POSIX: -home-user-repo, Windows: C--Users-user-repo)
+  if ((normalized.startsWith('-') || /^[A-Za-z]--/.test(normalized)) && !normalized.includes('/')) {
+    const cleaned = normalized.replace(/^[A-Za-z]--/, '-');
+    const parts = cleaned.split('-').filter(Boolean);
     return parts.slice(-2).join('-') || normalized;
   }
 
-  const base = path.basename(normalized);
+  const base = path.posix.basename(normalized);
   return base || normalized;
 }
 
@@ -205,10 +209,10 @@ export function extractTouchedProjectsFromToolInput(
   const projects: string[] = [];
 
   for (const c of candidates) {
-    if (typeof c === 'string' && path.isAbsolute(c)) {
+    if (typeof c === 'string' && (path.isAbsolute(c) || /^[A-Za-z]:[\\/]/.test(c))) {
       const normalized = c.replace(/\\/g, '/');
       if (normalized.includes('/.claude/') || normalized.includes('/.gemini/')) continue;
-      const proj = normalizeProjectName(path.dirname(c));
+      const proj = normalizeProjectName(path.posix.dirname(normalized));
       if (proj && proj !== 'unknown' && !projects.includes(proj)) {
         projects.push(proj);
       }
