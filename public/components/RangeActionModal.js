@@ -32,13 +32,14 @@ function parseYmdMs(dateStr) {
 
 export function RangeActionModal({
   open,
-  kind,
+  defaultAction = 'both',
   busy,
   selectedDate,
   onClose,
   onConfirm,
 }) {
   const todayStr = getLocalDateOffset(0);
+  const [action, setAction] = useState(defaultAction);
   const [mode, setMode] = useState('incremental');
   const [preset, setPreset] = useState('1d');
   const [customStart, setCustomStart] = useState(selectedDate || todayStr);
@@ -47,15 +48,15 @@ export function RangeActionModal({
   useEffect(() => {
     if (!open) return;
     const baseDate = selectedDate || todayStr;
+    setAction(defaultAction || 'both');
     setMode('incremental');
     setPreset('1d');
     setCustomStart(baseDate);
     setCustomEnd(baseDate);
-  }, [open, kind]);
+  }, [open, defaultAction]);
 
   if (!open) return null;
 
-  const isScan = kind === 'scan';
   const isForce = mode === 'force';
 
   let startDate = todayStr;
@@ -84,29 +85,45 @@ export function RangeActionModal({
 
   const isValid = !rangeError && inclusiveDays > 0;
 
+  let actionDesc = '自动采集本地会话与 Git 提交，有新增时间块时自动衔接 LLM 分析，一步到位。';
+  if (action === 'scan') {
+    actionDesc = '仅扫描本地会话与 Git 提交入库，不调用 LLM（0 Token）。';
+  } else if (action === 'analyze') {
+    actionDesc = '跳过本地扫描，直接对数据库中已有的工作时间块执行 LLM 分析。';
+  }
+
   let modeDesc;
-  if (isScan) {
+  if (action === 'scan') {
     modeDesc = isForce
       ? '清空所选区间内已采集的原始记录并重新扫描写入，已生成的时间轴节点不受影响。'
       : '仅补充采集所选区间内尚未入库的原始会话与 Git 提交，跳过已存在记录。';
-  } else {
+  } else if (action === 'analyze') {
     modeDesc = isForce
       ? '保留历史版本不提前删除，多天自动并发分析，完成后生成新版本并切换展示最新结果（已上报飞书的节点会保留）。'
       : '仅对所选区间内尚未生成甘特图节点的时间块执行分析，不改动已有节点。';
+  } else {
+    modeDesc = isForce
+      ? '重新采集原始记录并并发生成新版本时间线（已上报节点会保留），完整刷新区间数据。'
+      : '增量采集新记录；仅当存在未分析时间块时才调用 LLM，无新增时不消耗 Token。';
   }
 
-  const submitLabel = isScan
-    ? isForce
-      ? '开始重新扫描'
-      : '开始增量扫描'
-    : isForce
-      ? '开始重新分析'
-      : '开始增量分析';
+  const submitLabel =
+    action === 'scan'
+      ? isForce
+        ? '开始重新扫描'
+        : '开始增量扫描'
+      : action === 'analyze'
+        ? isForce
+          ? '开始重新分析'
+          : '开始增量分析'
+        : isForce
+          ? '开始强制重跑'
+          : '开始扫描并分析';
 
   const handleSubmit = (e) => {
     e.preventDefault();
     if (!isValid || busy) return;
-    onConfirm({ startDate, endDate, force: isForce });
+    onConfirm({ action, startDate, endDate, force: isForce });
   };
 
   return html`
@@ -119,7 +136,7 @@ export function RangeActionModal({
       <div class="modal-card" style="max-width:480px;">
         <div class="modal-head">
           <div class="modal-head-title">
-            <h2>${isScan ? '扫描本地记录' : '分析工作时间块'}</h2>
+            <h2>同步与分析工作日志</h2>
           </div>
           <button
             type="button"
@@ -134,6 +151,34 @@ export function RangeActionModal({
 
         <form class="modal-body editor-form" onSubmit=${handleSubmit}>
           <div class="form-field">
+            <label class="form-label">执行动作</label>
+            <div class="seg-control full cols-3" role="group">
+              <button
+                type="button"
+                class="seg-btn ${action === 'both' ? 'active' : ''}"
+                onClick=${() => setAction('both')}
+              >
+                扫描并分析
+              </button>
+              <button
+                type="button"
+                class="seg-btn ${action === 'scan' ? 'active' : ''}"
+                onClick=${() => setAction('scan')}
+              >
+                仅扫描
+              </button>
+              <button
+                type="button"
+                class="seg-btn ${action === 'analyze' ? 'active' : ''}"
+                onClick=${() => setAction('analyze')}
+              >
+                仅分析
+              </button>
+            </div>
+            <span class="form-hint">${actionDesc}</span>
+          </div>
+
+          <div class="form-field">
             <label class="form-label">执行模式</label>
             <div class="seg-control full cols-2" role="group">
               <button
@@ -141,14 +186,14 @@ export function RangeActionModal({
                 class="seg-btn ${mode === 'incremental' ? 'active' : ''}"
                 onClick=${() => setMode('incremental')}
               >
-                ${isScan ? '增量扫描' : '增量分析'}
+                增量（跳过已有）
               </button>
               <button
                 type="button"
                 class="seg-btn ${mode === 'force' ? 'active' : ''}"
                 onClick=${() => setMode('force')}
               >
-                ${isScan ? '重新扫描' : '重新分析'}
+                强制重跑
               </button>
             </div>
             <span class="form-hint">${modeDesc}</span>

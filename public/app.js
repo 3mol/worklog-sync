@@ -11,11 +11,11 @@ import {
 } from './utils/report-whitelist.js';
 import { ItemInspectorModal } from './components/ItemInspectorModal.js';
 import { RangeActionModal } from './components/RangeActionModal.js';
+import { SyncSplitButton } from './components/SyncSplitButton.js';
 import { UnifiedDateBar, getWeekDatesFor } from './components/UnifiedDateBar.js';
 import { TimeAllocationPanel } from './components/TimeAllocationPanel.js';
 import { getWeekday } from './utils/format.js';
 import {
-  IconAnalyze,
   IconBan,
   IconCheck,
   IconClose,
@@ -25,7 +25,6 @@ import {
   IconPlus,
   IconReport,
   IconReview,
-  IconScan,
   IconSend,
   IconSettings,
   IconStream,
@@ -445,6 +444,7 @@ function App() {
       });
       const data = await res.json();
       if (!res.ok) {
+        setProgress(null);
         showToast(data.error || '启动分析失败', true);
         return;
       }
@@ -453,17 +453,97 @@ function App() {
         wasAnalyzeRunningRef.current = true;
         ensurePolling();
       } else {
-        await refreshData(activeTab, selectedDate);
+        setProgress(null);
+        await refreshData(activeTab, selectedDate, dateMode);
       }
+    } catch {
+      setProgress(null);
+      showToast('启动分析失败', true);
     } finally {
       setAnalyzeBusy(false);
     }
   }
 
-  function scanRecent7d() {
-    scanLogs({
+  async function runSyncAndAnalyze({ startDate, endDate, force = false }) {
+    setRangeModal(null);
+    setScanBusy(true);
+    setProgress({
+      text: `步骤 1/2：正在${force ? '重新' : '增量'}扫描 ${startDate} 至 ${endDate}`,
+      sub: '扫描完成后将自动衔接分析',
+    });
+
+    let shouldAnalyze = false;
+    let resolvedDate = selectedDate;
+    try {
+      const res = await fetch('/api/scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ startDate, endDate, force }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setProgress(null);
+        showToast(data.error || '扫描失败', true);
+        return;
+      }
+      const nextDate = await loadDates(false);
+      resolvedDate =
+        !selectedDate && Array.isArray(data.datesFound) && data.datesFound.includes(endDate)
+          ? endDate
+          : nextDate;
+      if (resolvedDate && resolvedDate !== selectedDate) {
+        setSelectedDate(resolvedDate);
+      }
+      await loadConfig();
+
+      const pendingCount = Number(data.pendingCount ?? 0);
+      if (!force && pendingCount === 0) {
+        setProgress(null);
+        showToast(
+          `扫描完成：提取 ${data.rawCount} 条，入库 ${data.newRawInserted} 条，暂无待分析时间块`,
+        );
+        await refreshData(activeTab, resolvedDate, dateMode);
+        return;
+      }
+
+      shouldAnalyze = true;
+      setProgress({
+        text: `步骤 2/2：已采集 ${data.rawCount} 条，正在启动工作时间块分析`,
+        sub: pendingCount > 0 ? `共 ${pendingCount} 个待分析时间块` : '即将开始按天处理',
+      });
+    } catch {
+      setProgress(null);
+      showToast('扫描失败', true);
+      return;
+    } finally {
+      setScanBusy(false);
+    }
+
+    if (shouldAnalyze) {
+      await triggerAnalyze({ startDate, endDate, force });
+    }
+  }
+
+  const todayStr = getLocalDateOffsetStr(0);
+  const quickSyncTargetDate =
+    dateMode === 'day' && selectedDate ? selectedDate : todayStr;
+  const quickSyncLabel =
+    quickSyncTargetDate === todayStr
+      ? '同步今日'
+      : `同步 ${quickSyncTargetDate.slice(5)}`;
+
+  function quickSyncCurrentDate() {
+    runSyncAndAnalyze({
+      startDate: quickSyncTargetDate,
+      endDate: quickSyncTargetDate,
+      force: false,
+    });
+  }
+
+  function syncRecent7d() {
+    runSyncAndAnalyze({
       startDate: getLocalDateOffsetStr(-6),
-      endDate: getLocalDateOffsetStr(0),
+      endDate: todayStr,
       force: false,
     });
   }
@@ -818,22 +898,12 @@ function App() {
             ${theme === 'dark' ? html`<${IconSun} />` : html`<${IconMoon} />`}
           </button>
 
-          <button
-            class="btn"
-            disabled=${scanBusy}
-            onClick=${() => setRangeModal({ kind: 'scan' })}
-          >
-            <${IconScan} />
-            扫描
-          </button>
-
-          <button
-            class="btn primary"
-            onClick=${() => setRangeModal({ kind: 'analyze' })}
-          >
-            <${IconAnalyze} />
-            分析
-          </button>
+          <${SyncSplitButton}
+            label=${quickSyncLabel}
+            busy=${scanBusy || analyzeBusy}
+            onQuickSync=${quickSyncCurrentDate}
+            onOpenModal=${() => setRangeModal({ defaultAction: 'both' })}
+          />
         </div>
       </header>
 
@@ -903,7 +973,11 @@ function App() {
           onContextMenuProject=${(project, x, y) => setCtxMenu({ project, x, y })}
           onAnalyzeDate=${(d) =>
             triggerAnalyze({ startDate: d, endDate: d, force: false })}
-          onScan7d=${scanRecent7d}
+          syncBusy=${scanBusy || analyzeBusy}
+          quickSyncLabel=${quickSyncLabel}
+          onQuickSync=${quickSyncCurrentDate}
+          onOpenSyncModal=${() => setRangeModal({ defaultAction: 'both' })}
+          onSync7d=${syncRecent7d}
         />`}
 
         ${activeTab === 'review' &&
@@ -918,7 +992,11 @@ function App() {
           selectedDate=${selectedDate}
           keyword=${keyword}
           onKeywordChange=${setKeyword}
-          onScan7d=${scanRecent7d}
+          syncBusy=${scanBusy || analyzeBusy}
+          quickSyncLabel=${quickSyncLabel}
+          onQuickSync=${quickSyncCurrentDate}
+          onOpenSyncModal=${() => setRangeModal({ defaultAction: 'both' })}
+          onSync7d=${syncRecent7d}
         />`}
 
         ${activeTab === 'reports' &&
@@ -980,15 +1058,17 @@ function App() {
 
       <${RangeActionModal}
         open=${Boolean(rangeModal)}
-        kind=${rangeModal?.kind || 'scan'}
-        busy=${rangeModal?.kind === 'scan' ? scanBusy : analyzeBusy}
+        defaultAction=${rangeModal?.defaultAction || 'both'}
+        busy=${scanBusy || analyzeBusy}
         selectedDate=${selectedDate}
         onClose=${() => setRangeModal(null)}
-        onConfirm=${(opts) => {
-          if (rangeModal?.kind === 'scan') {
-            scanLogs(opts);
+        onConfirm=${({ action, startDate, endDate, force }) => {
+          if (action === 'scan') {
+            scanLogs({ startDate, endDate, force });
+          } else if (action === 'analyze') {
+            triggerAnalyze({ startDate, endDate, force });
           } else {
-            triggerAnalyze(opts);
+            runSyncAndAnalyze({ startDate, endDate, force });
           }
         }}
       />

@@ -2,6 +2,7 @@ import { html } from 'htm/preact';
 import { useState } from 'preact/hooks';
 import { getWeekday } from '../utils/format.js';
 import { IconSearch } from '../utils/icons.js';
+import { SyncSplitButton } from './SyncSplitButton.js';
 
 const SOURCE_FILTERS = [
   { key: 'all', label: '全部' },
@@ -16,7 +17,11 @@ export function RawStreamView({
   selectedDate,
   keyword,
   onKeywordChange,
-  onScan7d,
+  syncBusy = false,
+  quickSyncLabel = '同步今日',
+  onQuickSync,
+  onOpenSyncModal,
+  onSync7d,
 }) {
   const [sourceFilter, setSourceFilter] = useState('all');
 
@@ -56,7 +61,15 @@ export function RawStreamView({
       body = html`
         <div class="empty-state">
           <p>当前日期暂无原始记录</p>
-          <button class="btn" onClick=${onScan7d}>扫描近 7 天</button>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; justify-content:center;">
+            <${SyncSplitButton}
+              label=${quickSyncLabel}
+              busy=${syncBusy}
+              onQuickSync=${onQuickSync}
+              onOpenModal=${onOpenSyncModal}
+            />
+            <button class="btn" disabled=${syncBusy} onClick=${onSync7d}>同步近 7 天</button>
+          </div>
         </div>
       `;
     }

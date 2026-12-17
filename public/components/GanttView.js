@@ -9,6 +9,7 @@ import {
 } from '../utils/format.js';
 import { IconCheck, IconPalette, IconSearch } from '../utils/icons.js';
 import { isProjectAllowedForReport } from '../utils/report-whitelist.js';
+import { SyncSplitButton } from './SyncSplitButton.js';
 
 function DayGanttCard({
   date,
@@ -233,7 +234,11 @@ export function GanttView({
   reportWhitelist = [],
   onContextMenuProject,
   onAnalyzeDate,
-  onScan7d,
+  syncBusy = false,
+  quickSyncLabel = '同步今日',
+  onQuickSync,
+  onOpenSyncModal,
+  onSync7d,
   versions = [],
   activeVersion = null,
   latestVersion = null,
@@ -280,7 +285,15 @@ export function GanttView({
       body = html`
         <div class="empty-state">
           <p>当前日期暂无工作记录</p>
-          <button class="btn" onClick=${onScan7d}>扫描近 7 天</button>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; justify-content:center;">
+            <${SyncSplitButton}
+              label=${quickSyncLabel}
+              busy=${syncBusy}
+              onQuickSync=${onQuickSync}
+              onOpenModal=${onOpenSyncModal}
+            />
+            <button class="btn" disabled=${syncBusy} onClick=${onSync7d}>同步近 7 天</button>
+          </div>
         </div>
       `;
     }

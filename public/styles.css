@@ -440,8 +440,30 @@ a.btn.sm {
   grid-template-columns: repeat(2, 1fr);
 }
 
+.seg-control.cols-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
 .seg-control.cols-4 {
   grid-template-columns: repeat(4, 1fr);
+}
+
+/* Split Button */
+.split-btn {
+  display: inline-flex;
+  align-items: stretch;
+}
+
+.split-btn > .split-btn-main {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.split-btn > .split-btn-caret {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: 1px solid rgba(255, 255, 255, 0.24);
+  padding: 0 7px;
 }
 
 .seg-btn {
