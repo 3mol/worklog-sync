@@ -17,10 +17,12 @@ export function ReportsHubView({
   dailyBusy,
   onCopy,
   onGenerateDaily,
+  onPushDaily,
   weeklyData,
   monthlyData,
   periodicBusy,
   onGeneratePeriodic,
+  onPushPeriodic,
   onSavePeriodicPatch,
   onInspectItem,
   onToast,
@@ -53,7 +55,7 @@ export function ReportsHubView({
         </span>
       </div>
 
-      ${subTab === 'daily'
+          ${subTab === 'daily'
         ? html`<${HistoryReportsView}
             reports=${dailyReports}
             availableDates=${availableDates}
@@ -61,6 +63,7 @@ export function ReportsHubView({
             busy=${dailyBusy}
             onCopy=${onCopy}
             onGenerate=${onGenerateDaily}
+            onPush=${onPushDaily}
           />`
         : html`<${PeriodicReportsView}
             type=${subTab}
@@ -68,6 +71,7 @@ export function ReportsHubView({
             availablePeriods=${activeData?.availablePeriods || []}
             busy=${periodicBusy}
             onGenerate=${onGeneratePeriodic}
+            onPush=${onPushPeriodic}
             onSavePatch=${onSavePeriodicPatch}
             onCopy=${onCopy}
             onInspectItem=${onInspectItem}

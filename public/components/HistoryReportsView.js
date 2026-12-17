@@ -15,6 +15,7 @@ export function HistoryReportsView({
   busy,
   onCopy,
   onGenerate,
+  onPush,
 }) {
   const [search, setSearch] = useState('');
   const [activeDate, setActiveDate] = useState('');
@@ -95,12 +96,12 @@ export function HistoryReportsView({
             重新生成
           </button>
           <button
-            class="btn primary"
+            class="btn ${activeReport.pushed ? '' : 'primary'}"
             disabled=${busy}
-            onClick=${() => onGenerate(activeReport.date, true)}
+            onClick=${() => onPush(activeReport.date)}
           >
             <${IconSend} />
-            重新生成并推送
+            ${activeReport.pushed ? '再次推送' : '推送飞书'}
           </button>
         </div>
       </div>

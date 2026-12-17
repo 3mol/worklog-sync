@@ -594,6 +594,31 @@ function App() {
     }
   }
 
+  async function pushDailyReportForDate(targetDate) {
+    setReportBusy(true);
+    setProgress({
+      text: `正在推送 ${targetDate || '当天'} 日报到飞书`,
+      sub: '直接发送已生成日报，不重新调用 LLM',
+    });
+    try {
+      const res = await fetch('/api/daily-report/push', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ date: targetDate }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || '日报推送失败', true);
+        return;
+      }
+      showToast(data.message || '日报推送完成', !data.sent);
+      await refreshData('reports', selectedDate);
+    } finally {
+      setProgress(null);
+      setReportBusy(false);
+    }
+  }
+
   async function generatePeriodicReport(type, periodKey, notify = false) {
     const label = type === 'week' ? '周报' : '月报';
     setPeriodicBusy(true);
@@ -613,6 +638,31 @@ function App() {
         return;
       }
       showToast(data.message || `${label}处理完成`, !data.hasWorklog);
+      await refreshData('reports', selectedDate);
+    } finally {
+      setProgress(null);
+      setPeriodicBusy(false);
+    }
+  }
+
+  async function pushPeriodicReport(type, periodKey) {
+    const label = type === 'week' ? '周报' : '月报';
+    setPeriodicBusy(true);
+    setProgress({
+      text: `正在推送 ${periodKey || ''} ${label}到飞书`,
+      sub: '直接发送已保存报告与亮点，不重新调用 LLM',
+    });
+    try {
+      const res = await fetch(
+        `/api/periodic-reports/${encodeURIComponent(type)}/${encodeURIComponent(periodKey)}/push`,
+        { method: 'POST' },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || `${label}推送失败`, true);
+        return;
+      }
+      showToast(data.message || `${label}推送完成`, !data.sent);
       await refreshData('reports', selectedDate);
     } finally {
       setProgress(null);
@@ -881,10 +931,12 @@ function App() {
           dailyBusy=${reportBusy}
           onCopy=${copyMarkdown}
           onGenerateDaily=${generateDailyReportForDate}
+          onPushDaily=${pushDailyReportForDate}
           weeklyData=${weeklyReportsData}
           monthlyData=${monthlyReportsData}
           periodicBusy=${periodicBusy}
           onGeneratePeriodic=${generatePeriodicReport}
+          onPushPeriodic=${pushPeriodicReport}
           onSavePeriodicPatch=${savePeriodicReportPatch}
           onInspectItem=${(item) => {
             setSelectedGanttId(null);

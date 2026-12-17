@@ -1788,7 +1788,7 @@ export class WorklogDatabase {
           stats_json = excluded.stats_json,
           item_count = excluded.item_count,
           used_llm = excluded.used_llm,
-          pushed = CASE WHEN excluded.pushed = 1 THEN 1 ELSE periodic_reports.pushed END,
+          pushed = excluded.pushed,
           updated_at = excluded.updated_at`,
       )
       .run(

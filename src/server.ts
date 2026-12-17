@@ -32,7 +32,12 @@ import {
   reportToFeishuBitable,
   type BitableMemberType,
 } from './integrations/feishu-bitable.js';
-import { sendFeishuBotReminder, sendFeishuReviewReminder } from './integrations/feishu-bot.js';
+import {
+  sendFeishuBotReminder,
+  sendFeishuDailyReport,
+  sendFeishuPeriodicReport,
+  sendFeishuReviewReminder,
+} from './integrations/feishu-bot.js';
 import { generateStepDraft, suggestWeeklyTopics } from './llm/review-assistant.js';
 import { reloadCronScheduler, startCronScheduler, stopCronScheduler } from './cron/scheduler.js';
 import {
@@ -606,6 +611,52 @@ app.post('/api/daily-report', async (c) => {
   }
 });
 
+app.post('/api/daily-report/push', async (c) => {
+  try {
+    const body = (await c.req.json().catch(() => ({}))) as { date?: string };
+    const date = (typeof body.date === 'string' ? body.date.trim() : '') || getTodayLocalDate();
+    const existing = db.getDailyReport(date);
+    if (!existing || !existing.markdown) {
+      return c.json({ error: `${date} 尚未生成日报，请先生成后再推送` }, 404);
+    }
+
+    const cfg = getRuntimeConfig(db);
+    const pushRes = await sendFeishuDailyReport(
+      {
+        date: existing.date,
+        markdown: existing.markdown,
+        itemCount: existing.itemCount,
+        usedLlm: existing.usedLlm,
+      },
+      {
+        webhookUrl: cfg.feishuWebhookUrl,
+        webhookSecret: cfg.feishuWebhookSecret,
+        webUiUrl: cfg.webUiUrl,
+      },
+    );
+
+    if (pushRes.sent) {
+      db.saveDailyReport({
+        date: existing.date,
+        markdown: existing.markdown,
+        itemCount: existing.itemCount,
+        usedLlm: existing.usedLlm,
+        pushed: true,
+      });
+    }
+
+    return c.json({
+      date: existing.date,
+      sent: pushRes.sent,
+      message: pushRes.message,
+      report: db.getDailyReport(existing.date),
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: msg }, 500);
+  }
+});
+
 
 const CreateWeeklyReviewSchema = z.object({
   weekKey: z.string().optional(),
@@ -1104,6 +1155,49 @@ app.patch('/api/periodic-reports/:type/:periodKey', async (c) => {
     report,
     evidenceItems: resolveEvidenceItemsMap(report.highlights),
   });
+});
+
+app.post('/api/periodic-reports/:type/:periodKey/push', async (c) => {
+  const periodType = parsePeriodTypeParam(c.req.param('type'));
+  if (!periodType) {
+    return c.json({ error: 'type 必须为 week 或 month' }, 400);
+  }
+  const periodKey = c.req.param('periodKey');
+  try {
+    resolvePeriodBounds(periodType, periodKey);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: msg }, 400);
+  }
+
+  const existing = db.getPeriodicReport(periodType, periodKey);
+  if (!existing || !existing.reportMarkdown) {
+    return c.json({ error: '尚未生成对应周期报告，请先生成后再推送' }, 404);
+  }
+
+  try {
+    const cfg = getRuntimeConfig(db);
+    const pushRes = await sendFeishuPeriodicReport(existing, {
+      webhookUrl: cfg.feishuWebhookUrl,
+      webhookSecret: cfg.feishuWebhookSecret,
+      webUiUrl: cfg.webUiUrl,
+    });
+
+    const updated = pushRes.sent
+      ? db.patchPeriodicReport(periodType, periodKey, { pushed: true }) ?? existing
+      : existing;
+
+    return c.json({
+      periodType,
+      periodKey,
+      sent: pushRes.sent,
+      message: pushRes.message,
+      report: updated,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: msg }, 500);
+  }
 });
 
 const MIME_TYPES: Record<string, string> = {

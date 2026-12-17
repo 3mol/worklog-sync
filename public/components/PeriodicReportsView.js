@@ -22,6 +22,7 @@ export function PeriodicReportsView({
   availablePeriods,
   busy,
   onGenerate,
+  onPush,
   onSavePatch,
   onCopy,
   onInspectItem,
@@ -220,12 +221,13 @@ export function PeriodicReportsView({
             重新生成
           </button>
           <button
-            class="btn primary"
-            disabled=${busy}
-            onClick=${() => onGenerate(type, activeReport.periodKey, true)}
+            class="btn ${activeReport.pushed ? '' : 'primary'}"
+            disabled=${busy || editing}
+            title=${editing ? '请先保存或取消正文编辑后再推送' : ''}
+            onClick=${() => onPush(type, activeReport.periodKey)}
           >
             <${IconSend} />
-            生成并推送
+            ${activeReport.pushed ? '再次推送' : '推送飞书'}
           </button>
         </div>
       </div>
