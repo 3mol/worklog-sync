@@ -2,8 +2,8 @@ import { html, render } from 'htm/preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { GanttView } from './components/GanttView.js';
 import { RawStreamView } from './components/RawStreamView.js';
-import { HistoryReportsView } from './components/HistoryReportsView.js';
 import { WeeklyReviewView } from './components/WeeklyReviewView.js';
+import { ReportsHubView } from './components/ReportsHubView.js';
 import { SettingsView } from './components/SettingsView.js';
 import {
   findMatchingWhitelistRule,
@@ -60,6 +60,8 @@ function App() {
   const [allocRefreshToken, setAllocRefreshToken] = useState(0);
   const [datesRefreshToken, setDatesRefreshToken] = useState(0);
   const [selectedGanttId, setSelectedGanttId] = useState(null);
+  const [inspectedExternalItem, setInspectedExternalItem] = useState(null);
+  const [reportSubTab, setReportSubTab] = useState('daily'); // 'daily' | 'week' | 'month'
 
   const [dates, setDates] = useState([]);
   const [selectedDate, setSelectedDate] = useState('');
@@ -83,11 +85,14 @@ function App() {
   const [latestVersion, setLatestVersion] = useState(null);
   const [rawItems, setRawItems] = useState([]);
   const [reportItems, setReportItems] = useState([]);
+  const [weeklyReportsData, setWeeklyReportsData] = useState({ reports: [], availablePeriods: [] });
+  const [monthlyReportsData, setMonthlyReportsData] = useState({ reports: [], availablePeriods: [] });
 
   const [scanBusy, setScanBusy] = useState(false);
   const [analyzeBusy, setAnalyzeBusy] = useState(false);
   const [reportBusy, setReportBusy] = useState(false);
   const [bitableReportBusy, setBitableReportBusy] = useState(false);
+  const [periodicBusy, setPeriodicBusy] = useState(false);
   const [progress, setProgress] = useState(null);
   const [toast, setToast] = useState(null);
 
@@ -239,9 +244,23 @@ function App() {
       const data = await res.json();
       setRawItems(data.items || []);
     } else if (targetTab === 'reports') {
-      const res = await fetch('/api/daily-reports');
-      const data = await res.json();
-      setReportItems(data.reports || []);
+      const [dailyRes, weekRes, monthRes] = await Promise.all([
+        fetch('/api/daily-reports'),
+        fetch('/api/periodic-reports?type=week'),
+        fetch('/api/periodic-reports?type=month'),
+      ]);
+      const dailyData = await dailyRes.json().catch(() => ({}));
+      const weekData = await weekRes.json().catch(() => ({}));
+      const monthData = await monthRes.json().catch(() => ({}));
+      setReportItems(dailyData.reports || []);
+      setWeeklyReportsData({
+        reports: weekData.reports || [],
+        availablePeriods: weekData.availablePeriods || [],
+      });
+      setMonthlyReportsData({
+        reports: monthData.reports || [],
+        availablePeriods: monthData.availablePeriods || [],
+      });
     } else if (targetTab === 'settings') {
       await loadConfig();
     }
@@ -313,6 +332,7 @@ function App() {
     const onKeyDown = (e) => {
       if (e.key === 'Escape') {
         setSelectedGanttId(null);
+        setInspectedExternalItem(null);
         setRangeModal(null);
         setCtxMenu(null);
       }
@@ -460,6 +480,9 @@ function App() {
       setTimelineItems((prev) =>
         prev.map((it) => (it.id === id ? { ...it, ...patch } : it)),
       );
+      setInspectedExternalItem((prev) =>
+        prev && prev.id === id ? { ...prev, ...patch } : prev,
+      );
       showToast('已保存修改');
     }
   }
@@ -473,6 +496,7 @@ function App() {
     if (res.ok) {
       setTimelineItems((prev) => prev.filter((it) => it.id !== id));
       if (selectedGanttId === id) setSelectedGanttId(null);
+      setInspectedExternalItem((prev) => (prev && prev.id === id ? null : prev));
       showToast('已删除节点');
     }
   }
@@ -570,9 +594,67 @@ function App() {
     }
   }
 
-  async function copyMarkdown(md) {
+  async function generatePeriodicReport(type, periodKey, notify = false) {
+    const label = type === 'week' ? '周报' : '月报';
+    setPeriodicBusy(true);
+    setProgress({
+      text: `正在生成 ${periodKey || ''} ${label}与工作亮点`,
+      sub: notify ? '生成后将推送到飞书' : '仅本地保存',
+    });
+    try {
+      const res = await fetch('/api/periodic-reports/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type, periodKey, notify }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || `${label}生成失败`, true);
+        return;
+      }
+      showToast(data.message || `${label}处理完成`, !data.hasWorklog);
+      await refreshData('reports', selectedDate);
+    } finally {
+      setProgress(null);
+      setPeriodicBusy(false);
+    }
+  }
+
+  async function savePeriodicReportPatch(type, periodKey, patch) {
+    try {
+      const res = await fetch(
+        `/api/periodic-reports/${encodeURIComponent(type)}/${encodeURIComponent(periodKey)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch),
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || '保存报告修改失败', true);
+        return false;
+      }
+      const updateBucket = (prev) => ({
+        ...prev,
+        reports: prev.reports.map((r) => (r.periodKey === periodKey ? data.report : r)),
+      });
+      if (type === 'week') {
+        setWeeklyReportsData(updateBucket);
+      } else {
+        setMonthlyReportsData(updateBucket);
+      }
+      showToast('已保存报告修改');
+      return true;
+    } catch {
+      showToast('保存报告修改失败', true);
+      return false;
+    }
+  }
+
+  async function copyMarkdown(md, label = '日报 Markdown') {
     await navigator.clipboard.writeText(md || '');
-    showToast('已复制日报 Markdown');
+    showToast(`已复制${label}`);
   }
 
   const kw = keyword.trim().toLowerCase();
@@ -595,7 +677,8 @@ function App() {
       i.status === 'draft' &&
       isProjectAllowedForReport(i.project, reportWhitelist, excludeProjects),
   ).length;
-  const inspectedItem = timelineItems.find((i) => i.id === selectedGanttId) || null;
+  const inspectedItem =
+    timelineItems.find((i) => i.id === selectedGanttId) || inspectedExternalItem || null;
 
   return html`
     <div class="app-shell">
@@ -633,7 +716,7 @@ function App() {
               onClick=${() => setActiveTab('reports')}
             >
               <${IconReport} />
-              历史日报
+              报告中心
             </button>
             <button
               class="nav-tab ${activeTab === 'settings' ? 'active' : ''}"
@@ -789,13 +872,25 @@ function App() {
         />`}
 
         ${activeTab === 'reports' &&
-        html`<${HistoryReportsView}
-          reports=${reportItems}
+        html`<${ReportsHubView}
+          subTab=${reportSubTab}
+          onSubTabChange=${setReportSubTab}
+          dailyReports=${reportItems}
           availableDates=${dates}
           preferredDate=${selectedDate}
-          busy=${reportBusy}
+          dailyBusy=${reportBusy}
           onCopy=${copyMarkdown}
-          onGenerate=${generateDailyReportForDate}
+          onGenerateDaily=${generateDailyReportForDate}
+          weeklyData=${weeklyReportsData}
+          monthlyData=${monthlyReportsData}
+          periodicBusy=${periodicBusy}
+          onGeneratePeriodic=${generatePeriodicReport}
+          onSavePeriodicPatch=${savePeriodicReportPatch}
+          onInspectItem=${(item) => {
+            setSelectedGanttId(null);
+            setInspectedExternalItem(item);
+          }}
+          onToast=${showToast}
         />`}
 
         ${activeTab === 'settings' &&
@@ -849,7 +944,10 @@ function App() {
       <${ItemInspectorModal}
         item=${inspectedItem}
         isExcluded=${inspectedItem ? excludeSet.has(inspectedItem.project) : false}
-        onClose=${() => setSelectedGanttId(null)}
+        onClose=${() => {
+          setSelectedGanttId(null);
+          setInspectedExternalItem(null);
+        }}
         onPatch=${patchItem}
         onToggleSelect=${toggleSelect}
         onDelete=${deleteItem}

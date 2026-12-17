@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { TimelineItem } from '../db/sqlite.js';
+import type { PeriodicReportRecord, TimelineItem } from '../db/sqlite.js';
 import type { DailyReport } from '../llm/summarizer.js';
 
 export interface FeishuBotConfig {
@@ -213,5 +213,51 @@ export async function sendFeishuFailureNotice(
   return {
     sent: true,
     message: `已推送 ${params.date} 分析失败提示到飞书群${params.retryAtLabel ? `（已安排 ${params.retryAtLabel} 自动重试）` : ''}`,
+  };
+}
+
+export async function sendFeishuPeriodicReport(
+  report: PeriodicReportRecord,
+  botConfig: FeishuBotConfig,
+): Promise<{ sent: boolean; message: string }> {
+  if (!botConfig.webhookUrl) {
+    return { sent: false, message: 'FEISHU_WEBHOOK_URL 未配置，已跳过群机器人推送' };
+  }
+
+  if (report.itemCount === 0 || !report.reportMarkdown) {
+    return { sent: false, message: `${report.periodKey} 无工作日志，跳过推送` };
+  }
+
+  const isWeek = report.periodType === 'week';
+  const title = isWeek
+    ? `📊 本周工作周报与亮点 · ${report.periodKey} (${report.startDate} ~ ${report.endDate})`
+    : `🏆 月度工作总结与亮点 · ${report.periodKey} (${report.startDate} ~ ${report.endDate})`;
+
+  const sections: string[] = [];
+  if (report.highlights.length > 0) {
+    const hlLines = report.highlights.slice(0, 3).map((hl, idx) => {
+      const badge = hl.impactLevel === 'high' ? '🔥' : '✨';
+      return `${idx + 1}. ${badge} **${hl.title}**（\`${hl.project}\`）\n   - 技术：${hl.techValue}\n   - 业务：${hl.bizValue}`;
+    });
+    sections.push(`**精选工作亮点**\n${hlLines.join('\n')}`);
+  }
+
+  sections.push(sanitizeFeishuMarkdown(report.reportMarkdown));
+  let fullMd = sections.join('\n\n');
+  if (fullMd.length > 3200) {
+    fullMd = `${fullMd.slice(0, 3150)}\n\n> 内容较长，请点击下方按钮在 Web UI 查看完整报告。`;
+  }
+
+  await postFeishuCard(
+    botConfig,
+    title,
+    isWeek ? 'blue' : 'green',
+    fullMd,
+    '打开 Web UI 报告中心查看详情',
+  );
+
+  return {
+    sent: true,
+    message: `已推送 ${report.periodKey} ${isWeek ? '周报' : '月报'}到飞书群`,
   };
 }

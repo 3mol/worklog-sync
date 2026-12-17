@@ -190,3 +190,22 @@ export const IconReview = () => html`
     <path d="M5.5 7h5M5.5 9.5h3.5" />
   <//>
 `;
+
+export const IconSparkles = () => html`
+  <${Svg}>
+    <path d="M8 2l1.2 3.3L12.5 6.5 9.2 7.7 8 11 6.8 7.7 3.5 6.5 6.8 5.3 8 2z" />
+    <path d="M12.5 10.5l.6 1.5 1.5.6-1.5.6-.6 1.5-.6-1.5-1.5-.6 1.5-.6.6-1.5z" />
+  <//>
+`;
+
+export const IconDownload = () => html`
+  <${Svg}>
+    <path d="M8 2.8v7.5M5 7.5l3 3 3-3M3 12v1.2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V12" />
+  <//>
+`;
+
+export const IconEdit = () => html`
+  <${Svg}>
+    <path d="M10.8 2.8l2.4 2.4-7.2 7.2-2.9.5.5-2.9 7.2-7.2z" />
+  <//>
+`;

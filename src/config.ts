@@ -35,6 +35,8 @@ export interface RawAppSettings {
   dailyReportCron: string;
   reviewReminderEnabled: boolean;
   reviewReminderCron: string;
+  weeklyReportCron: string;
+  monthlyReportCron: string;
 }
 
 export type RuntimeAppConfig = RawAppSettings;
@@ -74,6 +76,8 @@ export const envDefaultSettings: RawAppSettings = {
   dailyReportCron: process.env.DAILY_REPORT_CRON ?? '30 18 * * *',
   reviewReminderEnabled: process.env.REVIEW_REMINDER_ENABLED === 'true',
   reviewReminderCron: process.env.REVIEW_REMINDER_CRON ?? '20 9 * * 1-5',
+  weeklyReportCron: process.env.WEEKLY_REPORT_CRON ?? 'off',
+  monthlyReportCron: process.env.MONTHLY_REPORT_CRON ?? 'off',
 };
 
 export const config = {

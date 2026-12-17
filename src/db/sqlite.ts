@@ -8,6 +8,14 @@ import {
   normalizeWhitelistRules,
 } from '../services/report-whitelist.js';
 import {
+  getIsoWeekKey,
+  getMonthDateBounds,
+  getMonthKey,
+  getWeekDateBounds,
+  parseLocalDate,
+  type PeriodStatsSummary,
+} from '../services/analytics.js';
+import {
   WEEKLY_STEP_DEFS,
   resolveAutoStepStatus,
   type ReviewFinalOutputType,
@@ -18,6 +26,44 @@ import {
   type WeeklyReview,
   type WeeklyReviewStep,
 } from '../services/weekly-review.js';
+
+export type PeriodicReportType = 'week' | 'month';
+
+export interface WorkHighlight {
+  id: string;
+  title: string;
+  project: string;
+  category: string;
+  impactLevel: 'high' | 'medium';
+  techValue: string;
+  bizValue: string;
+  durationMinutes: number;
+  evidenceItemIds: number[];
+}
+
+export interface PeriodicReportRecord {
+  id: number;
+  periodType: PeriodicReportType;
+  periodKey: string;
+  startDate: string;
+  endDate: string;
+  reportMarkdown: string;
+  highlights: WorkHighlight[];
+  stats: PeriodStatsSummary | null;
+  itemCount: number;
+  usedLlm: boolean;
+  pushed: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AvailablePeriodInfo {
+  periodKey: string;
+  startDate: string;
+  endDate: string;
+  itemCount: number;
+  activeDays: number;
+}
 
 export type TimelineStatus = 'draft' | 'reported' | 'ignored';
 
@@ -329,6 +375,26 @@ export class WorklogDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_token_usage_created ON llm_token_usage(created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_token_usage_date ON llm_token_usage(target_date);
+
+      CREATE TABLE IF NOT EXISTS periodic_reports (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        period_type TEXT NOT NULL,
+        period_key TEXT NOT NULL,
+        start_date TEXT NOT NULL,
+        end_date TEXT NOT NULL,
+        report_markdown TEXT NOT NULL DEFAULT '',
+        highlights_json TEXT NOT NULL DEFAULT '[]',
+        stats_json TEXT NOT NULL DEFAULT '{}',
+        item_count INTEGER NOT NULL DEFAULT 0,
+        used_llm INTEGER NOT NULL DEFAULT 0,
+        pushed INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE(period_type, period_key)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_periodic_reports_lookup
+        ON periodic_reports(period_type, start_date DESC);
     `);
 
     // Safe migrations for existing databases
@@ -1560,5 +1626,281 @@ export class WorklogDatabase {
       )
       .get(currentWeekStart) as { next_week_topic_seed: string } | undefined;
     return row?.next_week_topic_seed?.trim() ?? '';
+  }
+
+  listWeeklyReviewsByDateRange(startDate: string, endDate: string): WeeklyReview[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM weekly_reviews
+         WHERE week_end >= ? AND week_start <= ?
+         ORDER BY week_start ASC`,
+      )
+      .all(startDate, endDate) as Array<Parameters<WorklogDatabase['mapWeeklyReviewRow']>[0]>;
+    return rows.map((r) => this.mapWeeklyReviewRow(r));
+  }
+
+  private parseHighlightsJson(raw: string | null | undefined): WorkHighlight[] {
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .filter((h): h is Record<string, unknown> => Boolean(h && typeof h === 'object'))
+        .map((h, idx) => ({
+          id: typeof h.id === 'string' && h.id ? h.id : `hl-${idx + 1}`,
+          title: typeof h.title === 'string' ? h.title : '',
+          project: typeof h.project === 'string' ? h.project : '',
+          category: typeof h.category === 'string' ? h.category : '其他',
+          impactLevel: h.impactLevel === 'high' ? 'high' : 'medium',
+          techValue: typeof h.techValue === 'string' ? h.techValue : '',
+          bizValue: typeof h.bizValue === 'string' ? h.bizValue : '',
+          durationMinutes: Number.isFinite(Number(h.durationMinutes))
+            ? Math.max(0, Math.round(Number(h.durationMinutes)))
+            : 0,
+          evidenceItemIds: Array.isArray(h.evidenceItemIds)
+            ? h.evidenceItemIds.filter((x): x is number => typeof x === 'number' && Number.isInteger(x))
+            : [],
+        }));
+    } catch {
+      return [];
+    }
+  }
+
+  private parseStatsJson(raw: string | null | undefined): PeriodStatsSummary | null {
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as Partial<PeriodStatsSummary>;
+      if (!parsed || typeof parsed !== 'object' || !parsed.startDate) return null;
+      return {
+        startDate: String(parsed.startDate),
+        endDate: String(parsed.endDate ?? ''),
+        itemCount: Number(parsed.itemCount ?? 0),
+        activeDays: Number(parsed.activeDays ?? 0),
+        allocatedMinutes: Number(parsed.allocatedMinutes ?? 0),
+        activeMinutes: Number(parsed.activeMinutes ?? 0),
+        projectSlices: Array.isArray(parsed.projectSlices) ? parsed.projectSlices : [],
+        categorySlices: Array.isArray(parsed.categorySlices) ? parsed.categorySlices : [],
+        sourceSlices: Array.isArray(parsed.sourceSlices) ? parsed.sourceSlices : [],
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private mapPeriodicReportRow(row: {
+    id: number;
+    period_type: string;
+    period_key: string;
+    start_date: string;
+    end_date: string;
+    report_markdown: string;
+    highlights_json: string;
+    stats_json: string;
+    item_count: number;
+    used_llm: number;
+    pushed: number;
+    created_at: number;
+    updated_at: number;
+  }): PeriodicReportRecord {
+    return {
+      id: row.id,
+      periodType: row.period_type === 'month' ? 'month' : 'week',
+      periodKey: row.period_key,
+      startDate: row.start_date,
+      endDate: row.end_date,
+      reportMarkdown: row.report_markdown,
+      highlights: this.parseHighlightsJson(row.highlights_json),
+      stats: this.parseStatsJson(row.stats_json),
+      itemCount: row.item_count,
+      usedLlm: row.used_llm === 1,
+      pushed: row.pushed === 1,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  getPeriodicReport(
+    periodType: PeriodicReportType,
+    periodKey: string,
+  ): PeriodicReportRecord | null {
+    const row = this.db
+      .prepare('SELECT * FROM periodic_reports WHERE period_type = ? AND period_key = ?')
+      .get(periodType, periodKey) as
+      | Parameters<WorklogDatabase['mapPeriodicReportRow']>[0]
+      | undefined;
+    return row ? this.mapPeriodicReportRow(row) : null;
+  }
+
+  listPeriodicReports(periodType: PeriodicReportType): PeriodicReportRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM periodic_reports
+         WHERE period_type = ?
+         ORDER BY start_date DESC, period_key DESC
+         LIMIT 104`,
+      )
+      .all(periodType) as Array<Parameters<WorklogDatabase['mapPeriodicReportRow']>[0]>;
+    return rows.map((r) => this.mapPeriodicReportRow(r));
+  }
+
+  listPeriodicReportsByDateRange(
+    periodType: PeriodicReportType,
+    startDate: string,
+    endDate: string,
+  ): PeriodicReportRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM periodic_reports
+         WHERE period_type = ? AND end_date >= ? AND start_date <= ?
+         ORDER BY start_date ASC`,
+      )
+      .all(periodType, startDate, endDate) as Array<
+      Parameters<WorklogDatabase['mapPeriodicReportRow']>[0]
+    >;
+    return rows.map((r) => this.mapPeriodicReportRow(r));
+  }
+
+  upsertPeriodicReport(input: {
+    periodType: PeriodicReportType;
+    periodKey: string;
+    startDate: string;
+    endDate: string;
+    reportMarkdown: string;
+    highlights: WorkHighlight[];
+    stats: PeriodStatsSummary | null;
+    itemCount: number;
+    usedLlm: boolean;
+    pushed: boolean;
+  }): PeriodicReportRecord {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO periodic_reports (
+          period_type, period_key, start_date, end_date,
+          report_markdown, highlights_json, stats_json,
+          item_count, used_llm, pushed, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(period_type, period_key) DO UPDATE SET
+          start_date = excluded.start_date,
+          end_date = excluded.end_date,
+          report_markdown = excluded.report_markdown,
+          highlights_json = excluded.highlights_json,
+          stats_json = excluded.stats_json,
+          item_count = excluded.item_count,
+          used_llm = excluded.used_llm,
+          pushed = CASE WHEN excluded.pushed = 1 THEN 1 ELSE periodic_reports.pushed END,
+          updated_at = excluded.updated_at`,
+      )
+      .run(
+        input.periodType,
+        input.periodKey,
+        input.startDate,
+        input.endDate,
+        input.reportMarkdown,
+        JSON.stringify(input.highlights ?? []),
+        JSON.stringify(input.stats ?? {}),
+        input.itemCount,
+        input.usedLlm ? 1 : 0,
+        input.pushed ? 1 : 0,
+        now,
+        now,
+      );
+
+    return this.getPeriodicReport(input.periodType, input.periodKey)!;
+  }
+
+  patchPeriodicReport(
+    periodType: PeriodicReportType,
+    periodKey: string,
+    patch: {
+      reportMarkdown?: string;
+      highlights?: WorkHighlight[];
+      pushed?: boolean;
+    },
+  ): PeriodicReportRecord | null {
+    const existing = this.getPeriodicReport(periodType, periodKey);
+    if (!existing) return null;
+
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE periodic_reports SET
+          report_markdown = ?,
+          highlights_json = ?,
+          pushed = ?,
+          updated_at = ?
+         WHERE period_type = ? AND period_key = ?`,
+      )
+      .run(
+        patch.reportMarkdown !== undefined ? patch.reportMarkdown : existing.reportMarkdown,
+        patch.highlights !== undefined
+          ? JSON.stringify(patch.highlights)
+          : JSON.stringify(existing.highlights),
+        patch.pushed !== undefined ? (patch.pushed ? 1 : 0) : existing.pushed ? 1 : 0,
+        now,
+        periodType,
+        periodKey,
+      );
+
+    return this.getPeriodicReport(periodType, periodKey);
+  }
+
+  listAvailablePeriods(
+    periodType: PeriodicReportType,
+    excludeProjects: string[] = [],
+  ): AvailablePeriodInfo[] {
+    const rows = this.db
+      .prepare(
+        `SELECT date, project FROM timeline_items
+         WHERE status != 'ignored' AND date IS NOT NULL AND date != ''
+         ORDER BY date ASC`,
+      )
+      .all() as Array<{ date: string; project: string }>;
+
+    const excludeSet = new Set(excludeProjects);
+    const grouped = new Map<
+      string,
+      { startDate: string; endDate: string; itemCount: number; dates: Set<string> }
+    >();
+
+    for (const row of rows) {
+      if (excludeSet.has(row.project)) continue;
+      let periodKey: string;
+      let startDate: string;
+      let endDate: string;
+      try {
+        if (periodType === 'week') {
+          const bounds = getWeekDateBounds(row.date);
+          periodKey = bounds.weekKey || getIsoWeekKey(parseLocalDate(row.date));
+          startDate = bounds.startDate;
+          endDate = bounds.endDate;
+        } else {
+          periodKey = getMonthKey(row.date);
+          const bounds = getMonthDateBounds(periodKey);
+          startDate = bounds.startDate;
+          endDate = bounds.endDate;
+        }
+      } catch {
+        continue;
+      }
+
+      let entry = grouped.get(periodKey);
+      if (!entry) {
+        entry = { startDate, endDate, itemCount: 0, dates: new Set<string>() };
+        grouped.set(periodKey, entry);
+      }
+      entry.itemCount += 1;
+      entry.dates.add(row.date);
+    }
+
+    return [...grouped.entries()]
+      .map(([periodKey, val]) => ({
+        periodKey,
+        startDate: val.startDate,
+        endDate: val.endDate,
+        itemCount: val.itemCount,
+        activeDays: val.dates.size,
+      }))
+      .sort((a, b) => b.startDate.localeCompare(a.startDate) || b.periodKey.localeCompare(a.periodKey));
   }
 }

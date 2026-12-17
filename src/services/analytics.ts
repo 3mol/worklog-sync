@@ -94,6 +94,41 @@ export function getWeekDateBounds(dateStr: string): {
   };
 }
 
+export function isValidMonthKey(key: string): boolean {
+  return /^\d{4}-(0[1-9]|1[0-2])$/.test(key.trim());
+}
+
+export function getMonthKey(dateStr: string): string {
+  const d = parseLocalDate(dateStr);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+export function getMonthDateBounds(monthKey: string): {
+  monthKey: string;
+  startDate: string;
+  endDate: string;
+  dates: string[];
+} {
+  const trimmed = monthKey.trim();
+  if (!isValidMonthKey(trimmed)) {
+    throw new Error(`无效月标识: "${monthKey}"，应为 YYYY-MM`);
+  }
+  const [yearStr, monthStr] = trimmed.split('-');
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const dates: string[] = [];
+  for (let day = 1; day <= daysInMonth; day += 1) {
+    dates.push(`${yearStr}-${monthStr}-${String(day).padStart(2, '0')}`);
+  }
+  return {
+    monthKey: trimmed,
+    startDate: dates[0],
+    endDate: dates[dates.length - 1],
+    dates,
+  };
+}
+
 export function parseTimeToMinutes(hhmm: string): number {
   const m = /^(\d{1,2}):(\d{2})/.exec(String(hhmm || '').trim());
   if (!m) return 0;
@@ -147,6 +182,90 @@ function getGroupKey(item: TimelineItem, groupBy: AllocationGroupBy): string {
     return item.source?.trim() || 'unknown';
   }
   return item.project?.trim() || '未分类项目';
+}
+
+function buildSlices(
+  items: TimelineItem[],
+  groupBy: AllocationGroupBy,
+  allocatedMinutes: number,
+): AllocationSlice[] {
+  const sliceMap = new Map<string, { minutes: number; itemCount: number }>();
+  for (const item of items) {
+    const { durationMinutes } = computeItemInterval(item);
+    const key = getGroupKey(item, groupBy);
+    const existing = sliceMap.get(key) ?? { minutes: 0, itemCount: 0 };
+    existing.minutes += durationMinutes;
+    existing.itemCount += 1;
+    sliceMap.set(key, existing);
+  }
+  return [...sliceMap.entries()]
+    .map(([key, stat]) => ({
+      key,
+      label: key,
+      minutes: stat.minutes,
+      ratio: allocatedMinutes > 0 ? Number((stat.minutes / allocatedMinutes).toFixed(4)) : 0,
+      itemCount: stat.itemCount,
+    }))
+    .sort((a, b) => b.minutes - a.minutes || b.itemCount - a.itemCount || a.key.localeCompare(b.key));
+}
+
+export interface PeriodStatsSummary {
+  startDate: string;
+  endDate: string;
+  itemCount: number;
+  activeDays: number;
+  allocatedMinutes: number;
+  activeMinutes: number;
+  projectSlices: AllocationSlice[];
+  categorySlices: AllocationSlice[];
+  sourceSlices: AllocationSlice[];
+}
+
+export function computePeriodStats(
+  items: TimelineItem[],
+  options: {
+    startDate: string;
+    endDate: string;
+    excludeProjects?: string[];
+    includeExcluded?: boolean;
+  },
+): PeriodStatsSummary {
+  const { startDate, endDate, excludeProjects = [], includeExcluded = false } = options;
+  const excludeSet = new Set(excludeProjects);
+  const filtered = items.filter((item) => {
+    if (item.status === 'ignored') return false;
+    if (item.date < startDate || item.date > endDate) return false;
+    if (!includeExcluded && excludeSet.has(item.project)) return false;
+    return true;
+  });
+
+  const dayIntervals = new Map<string, Array<[number, number]>>();
+  let allocatedMinutes = 0;
+
+  for (const item of filtered) {
+    const { startMin, endMin, durationMinutes } = computeItemInterval(item);
+    allocatedMinutes += durationMinutes;
+    const intervals = dayIntervals.get(item.date) ?? [];
+    intervals.push([startMin, endMin]);
+    dayIntervals.set(item.date, intervals);
+  }
+
+  let activeMinutes = 0;
+  for (const intervals of dayIntervals.values()) {
+    activeMinutes += mergeIntervalMinutes(intervals);
+  }
+
+  return {
+    startDate,
+    endDate,
+    itemCount: filtered.length,
+    activeDays: dayIntervals.size,
+    allocatedMinutes,
+    activeMinutes,
+    projectSlices: buildSlices(filtered, 'project', allocatedMinutes),
+    categorySlices: buildSlices(filtered, 'category', allocatedMinutes),
+    sourceSlices: buildSlices(filtered, 'source', allocatedMinutes),
+  };
 }
 
 export function computeTimeAllocation(

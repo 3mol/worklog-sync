@@ -77,6 +77,8 @@ function buildDraft(configData) {
     dailyReportCron: s.dailyReportCron ?? '30 18 * * *',
     reviewReminderEnabled: Boolean(s.reviewReminderEnabled),
     reviewReminderCron: s.reviewReminderCron ?? '20 9 * * 1-5',
+    weeklyReportCron: s.weeklyReportCron ?? 'off',
+    monthlyReportCron: s.monthlyReportCron ?? 'off',
     openaiApiKey: '',
     feishuWebhookUrl: '',
     feishuWebhookSecret: '',
@@ -443,6 +445,8 @@ export function SettingsView({
       dailyReportCron: draft.dailyReportCron.trim(),
       reviewReminderEnabled: draft.reviewReminderEnabled,
       reviewReminderCron: draft.reviewReminderCron.trim(),
+      weeklyReportCron: draft.weeklyReportCron.trim(),
+      monthlyReportCron: draft.monthlyReportCron.trim(),
     };
 
     if (draft.openaiApiKey.trim()) {
@@ -1011,6 +1015,26 @@ export function SettingsView({
                     </button>
                   </div>
                   <span class="form-hint">可用分号 ; 分隔多个 Cron；每次仅汇总上一时间点至今的新增内容，有内容才推送飞书</span>
+                </div>
+                <div class="form-field">
+                  <label class="form-label">每周周报 Cron（可选）</label>
+                  <input
+                    type="text"
+                    placeholder="off 或 0 18 * * 5"
+                    value=${draft.weeklyReportCron}
+                    onInput=${(e) => updateField('weeklyReportCron', e.target.value)}
+                  />
+                  <span class="form-hint">默认 off；例如 0 18 * * 5 表示每周五 18:00 推送</span>
+                </div>
+                <div class="form-field">
+                  <label class="form-label">每月月报 Cron（可选）</label>
+                  <input
+                    type="text"
+                    placeholder="off 或 0 18 28-31 * *"
+                    value=${draft.monthlyReportCron}
+                    onInput=${(e) => updateField('monthlyReportCron', e.target.value)}
+                  />
+                  <span class="form-hint">默认 off；填 0 18 28-31 * * 会在每月最后一天 18:00 自动触发</span>
                 </div>
               </div>
 

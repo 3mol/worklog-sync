@@ -35,6 +35,8 @@ const STRING_SETTING_KEYS = [
   'cronSchedule',
   'dailyReportCron',
   'reviewReminderCron',
+  'weeklyReportCron',
+  'monthlyReportCron',
 ] as const;
 
 const BOOLEAN_SETTING_KEYS = ['cronScanAnalyze', 'cronScanNotify', 'reviewReminderEnabled'] as const;
@@ -252,6 +254,10 @@ export function updateConfigFromPayload(db: WorklogDatabase, body: unknown) {
         val = validateMultiCronExpr(val, '每日日报');
       } else if (key === 'reviewReminderCron') {
         val = validateCronExpr(val, '每周复盘寄生时间提醒');
+      } else if (key === 'weeklyReportCron') {
+        val = validateCronExpr(val, '每周周报');
+      } else if (key === 'monthlyReportCron') {
+        val = validateCronExpr(val, '每月月报');
       }
       nextOverrides[key] = val;
       settingsChanged = true;
@@ -322,6 +328,8 @@ export function updateConfigFromPayload(db: WorklogDatabase, body: unknown) {
   const cronChanged =
     beforeRaw.cronSchedule !== afterRaw.cronSchedule ||
     beforeRaw.dailyReportCron !== afterRaw.dailyReportCron ||
+    beforeRaw.weeklyReportCron !== afterRaw.weeklyReportCron ||
+    beforeRaw.monthlyReportCron !== afterRaw.monthlyReportCron ||
     beforeRaw.cronScanAnalyze !== afterRaw.cronScanAnalyze ||
     beforeRaw.cronScanNotify !== afterRaw.cronScanNotify ||
     beforeRaw.reviewReminderEnabled !== afterRaw.reviewReminderEnabled ||

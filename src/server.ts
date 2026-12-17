@@ -51,6 +51,12 @@ import {
   isValidWeekKey,
   renderWeeklyReviewMarkdown,
 } from './services/weekly-review.js';
+import {
+  PeriodValidationError,
+  renderPeriodicReportExportMarkdown,
+  resolvePeriodBounds,
+  runPeriodicReport,
+} from './services/periodic-reports.js';
 
 const db = new WorklogDatabase(config.dbPath);
 const app = new Hono();
@@ -814,7 +820,6 @@ app.post('/api/reviews/:weekKey/archive', async (c) => {
   return c.json({ review });
 });
 
-
 app.post('/api/reviews/suggest-topics', async (c) => {
   try {
     const body = (await c.req.json().catch(() => ({}))) as { weekKey?: string };
@@ -944,6 +949,161 @@ app.post('/api/reviews/remind', async (c) => {
     const msg = err instanceof Error ? err.message : String(err);
     return c.json({ error: msg }, 500);
   }
+});
+
+const GeneratePeriodicReportSchema = z.object({
+  type: z.enum(['week', 'month']),
+  periodKey: z.string().trim().optional(),
+  notify: z.boolean().optional(),
+});
+
+const WorkHighlightPatchSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().trim().min(1).max(200),
+  project: z.string().trim().min(1).max(120),
+  category: z.string().trim().min(1).max(60),
+  impactLevel: z.enum(['high', 'medium']),
+  techValue: z.string().trim().min(1).max(1000),
+  bizValue: z.string().trim().min(1).max(1000),
+  durationMinutes: z.number().min(0).max(100000),
+  evidenceItemIds: z.array(z.number().int()).max(50),
+});
+
+const PatchPeriodicReportSchema = z.object({
+  reportMarkdown: z.string().max(30000).optional(),
+  highlights: z.array(WorkHighlightPatchSchema).max(20).optional(),
+});
+
+function parsePeriodTypeParam(raw: string | undefined): 'week' | 'month' | null {
+  if (raw === 'week' || raw === 'month') return raw;
+  return null;
+}
+
+function resolveEvidenceItemsMap(
+  highlights: Array<{ evidenceItemIds: number[] }>,
+): Record<string, ReturnType<WorklogDatabase['getItemsByIds']>[number]> {
+  const allIds = [
+    ...new Set(highlights.flatMap((h) => h.evidenceItemIds).filter((id) => Number.isInteger(id))),
+  ];
+  const items = allIds.length > 0 ? db.getItemsByIds(allIds) : [];
+  const map: Record<string, (typeof items)[number]> = {};
+  for (const it of items) {
+    map[String(it.id)] = it;
+  }
+  return map;
+}
+
+app.get('/api/periodic-reports', (c) => {
+  const typeParam = c.req.query('type') || 'week';
+  const periodType = parsePeriodTypeParam(typeParam);
+  if (!periodType) {
+    return c.json({ error: 'type 必须为 week 或 month' }, 400);
+  }
+  const reports = db.listPeriodicReports(periodType);
+  const availablePeriods = db.listAvailablePeriods(periodType, db.getExcludeProjects());
+  return c.json({ type: periodType, reports, availablePeriods });
+});
+
+app.post('/api/periodic-reports/generate', async (c) => {
+  const rawBody = await c.req.json().catch(() => null);
+  const parsed = GeneratePeriodicReportSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.flatten() }, 400);
+  }
+
+  try {
+    const result = await runPeriodicReport(db, {
+      periodType: parsed.data.type,
+      periodKey: parsed.data.periodKey,
+      notify: parsed.data.notify ?? false,
+    });
+    const evidenceItems = result.report
+      ? resolveEvidenceItemsMap(result.report.highlights)
+      : {};
+    return c.json({ ...result, evidenceItems });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (err instanceof PeriodValidationError) {
+      return c.json({ error: msg }, 400);
+    }
+    return c.json({ error: msg }, 500);
+  }
+});
+
+app.get('/api/periodic-reports/:type/:periodKey/export.md', (c) => {
+  const periodType = parsePeriodTypeParam(c.req.param('type'));
+  if (!periodType) {
+    return c.json({ error: 'type 必须为 week 或 month' }, 400);
+  }
+  const periodKey = c.req.param('periodKey');
+  try {
+    resolvePeriodBounds(periodType, periodKey);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: msg }, 400);
+  }
+  const report = db.getPeriodicReport(periodType, periodKey);
+  if (!report) {
+    return c.json({ error: '未找到对应周期报告' }, 404);
+  }
+  const md = renderPeriodicReportExportMarkdown(report);
+  return new Response(md, {
+    headers: {
+      'Content-Type': 'text/markdown; charset=utf-8',
+      'Content-Disposition': `attachment; filename="worklog-${periodType}-${periodKey}.md"`,
+    },
+  });
+});
+
+app.get('/api/periodic-reports/:type/:periodKey', (c) => {
+  const periodType = parsePeriodTypeParam(c.req.param('type'));
+  if (!periodType) {
+    return c.json({ error: 'type 必须为 week 或 month' }, 400);
+  }
+  const periodKey = c.req.param('periodKey');
+  try {
+    resolvePeriodBounds(periodType, periodKey);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: msg }, 400);
+  }
+  const report = db.getPeriodicReport(periodType, periodKey);
+  if (!report) {
+    return c.json({ error: '未找到对应周期报告' }, 404);
+  }
+  return c.json({
+    report,
+    evidenceItems: resolveEvidenceItemsMap(report.highlights),
+  });
+});
+
+app.patch('/api/periodic-reports/:type/:periodKey', async (c) => {
+  const periodType = parsePeriodTypeParam(c.req.param('type'));
+  if (!periodType) {
+    return c.json({ error: 'type 必须为 week 或 month' }, 400);
+  }
+  const periodKey = c.req.param('periodKey');
+  try {
+    resolvePeriodBounds(periodType, periodKey);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: msg }, 400);
+  }
+
+  const rawBody = await c.req.json().catch(() => null);
+  const parsed = PatchPeriodicReportSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.flatten() }, 400);
+  }
+
+  const report = db.patchPeriodicReport(periodType, periodKey, parsed.data);
+  if (!report) {
+    return c.json({ error: '未找到对应周期报告' }, 404);
+  }
+  return c.json({
+    report,
+    evidenceItems: resolveEvidenceItemsMap(report.highlights),
+  });
 });
 
 const MIME_TYPES: Record<string, string> = {

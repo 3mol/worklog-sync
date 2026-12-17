@@ -1,6 +1,7 @@
 import cron, { type ScheduledTask } from 'node-cron';
 import { getRuntimeConfig } from '../config-store.js';
 import type { WorklogDatabase } from '../db/sqlite.js';
+import { runPeriodicReport } from '../services/periodic-reports.js';
 import {
   cancelPendingRetries,
   runDailyReport,
@@ -14,6 +15,8 @@ import { parseDailyReportCronList } from '../services/daily-report-window.js';
 let scanTask: ScheduledTask | null = null;
 let dailyTasks: ScheduledTask[] = [];
 let reviewTask: ScheduledTask | null = null;
+let weeklyReportTask: ScheduledTask | null = null;
+let monthlyReportTask: ScheduledTask | null = null;
 
 export function stopCronScheduler(): void {
   cancelPendingRetries();
@@ -28,6 +31,14 @@ export function stopCronScheduler(): void {
   if (reviewTask) {
     reviewTask.stop();
     reviewTask = null;
+  }
+  if (weeklyReportTask) {
+    weeklyReportTask.stop();
+    weeklyReportTask = null;
+  }
+  if (monthlyReportTask) {
+    monthlyReportTask.stop();
+    monthlyReportTask = null;
   }
 }
 
@@ -143,6 +154,53 @@ export function reloadCronScheduler(db: WorklogDatabase): void {
     }
   } else {
     console.log('[cron] 每周复盘寄生时间提醒未开启');
+  }
+
+  const weeklyCron = cfg.weeklyReportCron.trim();
+  if (weeklyCron && weeklyCron.toLowerCase() !== 'off') {
+    if (!cron.validate(weeklyCron)) {
+      console.warn(`[cron] 无效的 WEEKLY_REPORT_CRON 表达式: "${weeklyCron}"`);
+    } else {
+      console.log(`[cron] 已启动每周周报任务 (${weeklyCron})`);
+      weeklyReportTask = cron.schedule(weeklyCron, async () => {
+        try {
+          console.log('[cron] 开始生成并推送本周周报...');
+          const result = await runPeriodicReport(db, { periodType: 'week', notify: true });
+          console.log(`[cron] 周报结果: ${result.message}`);
+        } catch (err) {
+          console.error('[cron] 每周周报任务执行失败:', err);
+        }
+      });
+    }
+  } else {
+    console.log('[cron] 每周周报定时任务已关闭');
+  }
+
+  const monthlyCron = cfg.monthlyReportCron.trim();
+  if (monthlyCron && monthlyCron.toLowerCase() !== 'off') {
+    if (!cron.validate(monthlyCron)) {
+      console.warn(`[cron] 无效的 MONTHLY_REPORT_CRON 表达式: "${monthlyCron}"`);
+    } else {
+      console.log(`[cron] 已启动每月月报任务 (${monthlyCron})`);
+      const domField = monthlyCron.split(/\s+/)[2] ?? '*';
+      const checksLastDay = domField === '28-31';
+      monthlyReportTask = cron.schedule(monthlyCron, async () => {
+        try {
+          if (checksLastDay) {
+            const now = new Date();
+            const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+            if (now.getDate() !== lastDay) return;
+          }
+          console.log('[cron] 开始生成并推送本月月报...');
+          const result = await runPeriodicReport(db, { periodType: 'month', notify: true });
+          console.log(`[cron] 月报结果: ${result.message}`);
+        } catch (err) {
+          console.error('[cron] 每月月报任务执行失败:', err);
+        }
+      });
+    }
+  } else {
+    console.log('[cron] 每月月报定时任务已关闭');
   }
 }
 
