@@ -23,6 +23,7 @@ const OPERATION_LABELS = {
   daily_report: '每日日报',
   weekly_report: '每周周报',
   monthly_report: '每月月报',
+  tech_profile: '个人技术画像',
   review_suggest: '周复盘选题',
   review_draft: '周复盘草稿',
 };

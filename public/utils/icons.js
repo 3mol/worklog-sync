@@ -209,3 +209,12 @@ export const IconEdit = () => html`
     <path d="M10.8 2.8l2.4 2.4-7.2 7.2-2.9.5.5-2.9 7.2-7.2z" />
   <//>
 `;
+
+export const IconTree = () => html`
+  <${Svg}>
+    <path d="M8 14V7.5M8 10.5l-2.8-2M8 9l2.8-1.8" />
+    <circle cx="8" cy="4.2" r="2.2" />
+    <circle cx="4.2" cy="7.2" r="1.6" />
+    <circle cx="11.8" cy="6.6" r="1.6" />
+  <//>
+`;

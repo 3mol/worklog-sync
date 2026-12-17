@@ -26,6 +26,12 @@ import {
   type WeeklyReview,
   type WeeklyReviewStep,
 } from '../services/weekly-review.js';
+import type {
+  TechDomainKey,
+  TechProfileMeta,
+  TechSkillNode,
+  TechSkillPeriodStat,
+} from '../services/tech-profile-rules.js';
 
 export type PeriodicReportType = 'week' | 'month';
 
@@ -98,6 +104,7 @@ export type TokenUsageOperation =
   | 'daily_report'
   | 'weekly_report'
   | 'monthly_report'
+  | 'tech_profile'
   | 'review_suggest'
   | 'review_draft';
 
@@ -397,6 +404,34 @@ export class WorklogDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_periodic_reports_lookup
         ON periodic_reports(period_type, start_date DESC);
+
+      CREATE TABLE IF NOT EXISTS tech_skill_nodes (
+        slug TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        domain TEXT NOT NULL,
+        level INTEGER NOT NULL DEFAULT 1,
+        xp INTEGER NOT NULL DEFAULT 0,
+        total_minutes INTEGER NOT NULL DEFAULT 0,
+        evidence_count INTEGER NOT NULL DEFAULT 0,
+        first_seen_date TEXT NOT NULL,
+        last_seen_date TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        sample_item_ids_json TEXT NOT NULL DEFAULT '[]',
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS tech_skill_period_stats (
+        period_key TEXT NOT NULL,
+        skill_slug TEXT NOT NULL,
+        minutes INTEGER NOT NULL DEFAULT 0,
+        item_count INTEGER NOT NULL DEFAULT 0,
+        is_new INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (period_key, skill_slug)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_tech_skill_period_key
+        ON tech_skill_period_stats(period_key DESC);
     `);
 
     // Safe migrations for existing databases
@@ -1904,5 +1939,167 @@ export class WorklogDatabase {
         activeDays: val.dates.size,
       }))
       .sort((a, b) => b.startDate.localeCompare(a.startDate) || b.periodKey.localeCompare(a.periodKey));
+  }
+
+  private mapTechSkillNodeRow(row: {
+    slug: string;
+    name: string;
+    domain: string;
+    level: number;
+    xp: number;
+    total_minutes: number;
+    evidence_count: number;
+    first_seen_date: string;
+    last_seen_date: string;
+    summary: string;
+    sample_item_ids_json: string;
+    updated_at: number;
+  }): TechSkillNode {
+    return {
+      slug: row.slug,
+      name: row.name,
+      domain: row.domain as TechDomainKey,
+      level: row.level,
+      xp: row.xp,
+      totalMinutes: row.total_minutes,
+      evidenceCount: row.evidence_count,
+      firstSeenDate: row.first_seen_date,
+      lastSeenDate: row.last_seen_date,
+      summary: row.summary,
+      sampleItemIds: this.parseJsonNumberArray(row.sample_item_ids_json),
+      updatedAt: row.updated_at,
+    };
+  }
+
+  replaceTechProfileData(
+    nodes: TechSkillNode[],
+    periodStats: TechSkillPeriodStat[],
+    meta: TechProfileMeta,
+  ): void {
+    this.db.exec('BEGIN');
+    try {
+      this.db.exec('DELETE FROM tech_skill_nodes');
+      this.db.exec('DELETE FROM tech_skill_period_stats');
+
+      const nodeStmt = this.db.prepare(`
+        INSERT INTO tech_skill_nodes (
+          slug, name, domain, level, xp, total_minutes, evidence_count,
+          first_seen_date, last_seen_date, summary, sample_item_ids_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const n of nodes) {
+        nodeStmt.run(
+          n.slug,
+          n.name,
+          n.domain,
+          n.level,
+          n.xp,
+          n.totalMinutes,
+          n.evidenceCount,
+          n.firstSeenDate,
+          n.lastSeenDate,
+          n.summary,
+          JSON.stringify(n.sampleItemIds ?? []),
+          n.updatedAt,
+        );
+      }
+
+      const statStmt = this.db.prepare(`
+        INSERT INTO tech_skill_period_stats (
+          period_key, skill_slug, minutes, item_count, is_new, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
+      `);
+      for (const s of periodStats) {
+        statStmt.run(
+          s.periodKey,
+          s.skillSlug,
+          s.minutes,
+          s.itemCount,
+          s.isNew ? 1 : 0,
+          s.updatedAt,
+        );
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO kv_state (key, value) VALUES ('tech_profile_meta', ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        )
+        .run(JSON.stringify(meta));
+
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  listTechSkillNodes(): TechSkillNode[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM tech_skill_nodes
+         ORDER BY xp DESC, total_minutes DESC, slug ASC`,
+      )
+      .all() as Array<Parameters<WorklogDatabase['mapTechSkillNodeRow']>[0]>;
+    return rows.map((r) => this.mapTechSkillNodeRow(r));
+  }
+
+  getTechSkillNode(slug: string): TechSkillNode | null {
+    const row = this.db
+      .prepare('SELECT * FROM tech_skill_nodes WHERE slug = ?')
+      .get(slug) as Parameters<WorklogDatabase['mapTechSkillNodeRow']>[0] | undefined;
+    return row ? this.mapTechSkillNodeRow(row) : null;
+  }
+
+  listTechSkillPeriodStats(): TechSkillPeriodStat[] {
+    const rows = this.db
+      .prepare(
+        `SELECT period_key, skill_slug, minutes, item_count, is_new, updated_at
+         FROM tech_skill_period_stats
+         ORDER BY period_key DESC, minutes DESC`,
+      )
+      .all() as Array<{
+      period_key: string;
+      skill_slug: string;
+      minutes: number;
+      item_count: number;
+      is_new: number;
+      updated_at: number;
+    }>;
+    return rows.map((r) => ({
+      periodKey: r.period_key,
+      skillSlug: r.skill_slug,
+      minutes: r.minutes,
+      itemCount: r.item_count,
+      isNew: r.is_new === 1,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  getTechProfileMeta(): TechProfileMeta | null {
+    const row = this.db
+      .prepare("SELECT value FROM kv_state WHERE key = 'tech_profile_meta'")
+      .get() as { value: string } | undefined;
+    if (!row?.value) return null;
+    try {
+      const parsed = JSON.parse(row.value) as Partial<TechProfileMeta>;
+      if (!parsed || typeof parsed !== 'object' || !parsed.personaTitle) return null;
+      return {
+        personaTitle: String(parsed.personaTitle),
+        coreStrengths: Array.isArray(parsed.coreStrengths)
+          ? parsed.coreStrengths.filter((x): x is string => typeof x === 'string')
+          : [],
+        recentFocus: typeof parsed.recentFocus === 'string' ? parsed.recentFocus : '',
+        growthSuggestions: Array.isArray(parsed.growthSuggestions)
+          ? parsed.growthSuggestions.filter((x): x is string => typeof x === 'string')
+          : [],
+        totalItemsAnalyzed: Number(parsed.totalItemsAnalyzed ?? 0),
+        totalMinutesAnalyzed: Number(parsed.totalMinutesAnalyzed ?? 0),
+        usedLlm: Boolean(parsed.usedLlm),
+        updatedAt: Number(parsed.updatedAt ?? 0),
+      };
+    } catch {
+      return null;
+    }
   }
 }

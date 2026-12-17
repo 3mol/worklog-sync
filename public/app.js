@@ -4,6 +4,7 @@ import { GanttView } from './components/GanttView.js';
 import { RawStreamView } from './components/RawStreamView.js';
 import { WeeklyReviewView } from './components/WeeklyReviewView.js';
 import { ReportsHubView } from './components/ReportsHubView.js';
+import { TechProfileView } from './components/TechProfileView.js';
 import { SettingsView } from './components/SettingsView.js';
 import {
   findMatchingWhitelistRule,
@@ -29,6 +30,7 @@ import {
   IconSettings,
   IconStream,
   IconSun,
+  IconTree,
   IconUpload,
 } from './utils/icons.js';
 
@@ -44,7 +46,7 @@ function App() {
   );
   const [activeTab, setActiveTab] = useState(() => {
     const hash = (window.location.hash || '').replace(/^#/, '');
-    return ['gantt', 'review', 'raw', 'reports', 'settings'].includes(hash) ? hash : 'gantt';
+    return ['gantt', 'review', 'raw', 'reports', 'profile', 'settings'].includes(hash) ? hash : 'gantt';
   });
   const [ganttTwoLine, setGanttTwoLine] = useState(false);
   const [showLegend, setShowLegend] = useState(false);
@@ -86,12 +88,14 @@ function App() {
   const [reportItems, setReportItems] = useState([]);
   const [weeklyReportsData, setWeeklyReportsData] = useState({ reports: [], availablePeriods: [] });
   const [monthlyReportsData, setMonthlyReportsData] = useState({ reports: [], availablePeriods: [] });
+  const [techProfileData, setTechProfileData] = useState(null);
 
   const [scanBusy, setScanBusy] = useState(false);
   const [analyzeBusy, setAnalyzeBusy] = useState(false);
   const [reportBusy, setReportBusy] = useState(false);
   const [bitableReportBusy, setBitableReportBusy] = useState(false);
   const [periodicBusy, setPeriodicBusy] = useState(false);
+  const [techProfileBusy, setTechProfileBusy] = useState(false);
   const [progress, setProgress] = useState(null);
   const [toast, setToast] = useState(null);
 
@@ -260,6 +264,11 @@ function App() {
         reports: monthData.reports || [],
         availablePeriods: monthData.availablePeriods || [],
       });
+    } else if (targetTab === 'profile') {
+      const res = await fetch('/api/tech-profile');
+      if (res.ok) {
+        setTechProfileData(await res.json());
+      }
     } else if (targetTab === 'settings') {
       await loadConfig();
     }
@@ -782,6 +791,37 @@ function App() {
     }
   }
 
+  async function refreshTechProfile(rangeDays) {
+    setTechProfileBusy(true);
+    setProgress({
+      text: '正在提炼个人技术画像与技能树',
+      sub: rangeDays ? `统计近 ${rangeDays} 天工作记录` : '全量汇总历史记录与周/月亮点',
+    });
+    try {
+      const res = await fetch('/api/tech-profile/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(rangeDays ? { rangeDays } : {}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || '更新技术画像失败', true);
+        return;
+      }
+      setTechProfileData(data);
+      if (data.hasData) {
+        showToast(`已更新个人技术画像：${data.totalSkills} 项技能`);
+      } else {
+        showToast('暂无可用工作时间线记录，请先扫描并分析', true);
+      }
+    } catch {
+      showToast('更新技术画像失败', true);
+    } finally {
+      setProgress(null);
+      setTechProfileBusy(false);
+    }
+  }
+
   async function copyMarkdown(md, label = '日报 Markdown') {
     await navigator.clipboard.writeText(md || '');
     showToast(`已复制${label}`);
@@ -847,6 +887,13 @@ function App() {
             >
               <${IconReport} />
               报告中心
+            </button>
+            <button
+              class="nav-tab ${activeTab === 'profile' ? 'active' : ''}"
+              onClick=${() => setActiveTab('profile')}
+            >
+              <${IconTree} />
+              技术画像
             </button>
             <button
               class="nav-tab ${activeTab === 'settings' ? 'active' : ''}"
@@ -1016,6 +1063,18 @@ function App() {
           onGeneratePeriodic=${generatePeriodicReport}
           onPushPeriodic=${pushPeriodicReport}
           onSavePeriodicPatch=${savePeriodicReportPatch}
+          onInspectItem=${(item) => {
+            setSelectedGanttId(null);
+            setInspectedExternalItem(item);
+          }}
+          onToast=${showToast}
+        />`}
+
+        ${activeTab === 'profile' &&
+        html`<${TechProfileView}
+          profile=${techProfileData}
+          busy=${techProfileBusy}
+          onRefresh=${refreshTechProfile}
           onInspectItem=${(item) => {
             setSelectedGanttId(null);
             setInspectedExternalItem(item);

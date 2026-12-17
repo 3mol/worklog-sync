@@ -62,6 +62,11 @@ import {
   resolvePeriodBounds,
   runPeriodicReport,
 } from './services/periodic-reports.js';
+import {
+  getSkillEvidence,
+  getTechProfileOverview,
+  refreshTechProfile,
+} from './services/tech-profile.js';
 
 const db = new WorklogDatabase(config.dbPath);
 const app = new Hono();
@@ -1216,6 +1221,44 @@ app.post('/api/periodic-reports/:type/:periodKey/push', async (c) => {
     const msg = err instanceof Error ? err.message : String(err);
     return c.json({ error: msg }, 500);
   }
+});
+
+const RefreshTechProfileSchema = z.object({
+  rangeDays: z.number().int().min(7).max(3650).optional(),
+});
+
+app.get('/api/tech-profile', (c) => {
+  return c.json(getTechProfileOverview(db));
+});
+
+app.post('/api/tech-profile/refresh', async (c) => {
+  const rawBody = await c.req.json().catch(() => ({}));
+  const parsed = RefreshTechProfileSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.flatten() }, 400);
+  }
+
+  try {
+    const overview = await refreshTechProfile(db, {
+      rangeDays: parsed.data.rangeDays,
+    });
+    return c.json(overview);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: msg }, 500);
+  }
+});
+
+app.get('/api/tech-profile/skills/:slug/evidence', (c) => {
+  const slug = c.req.param('slug').trim();
+  if (!slug || !/^[a-z0-9_-]{1,80}$/i.test(slug)) {
+    return c.json({ error: '无效的技能标识' }, 400);
+  }
+  const detail = getSkillEvidence(db, slug);
+  if (!detail) {
+    return c.json({ error: '未找到对应技能节点' }, 404);
+  }
+  return c.json(detail);
 });
 
 const MIME_TYPES: Record<string, string> = {
