@@ -657,6 +657,24 @@ app.post('/api/daily-report/push', async (c) => {
   }
 });
 
+app.get('/api/daily-report/:date/export.md', (c) => {
+  const date = c.req.param('date');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return c.json({ error: '无效日期格式，应为 YYYY-MM-DD' }, 400);
+  }
+  const report = db.getDailyReport(date);
+  if (!report || !report.markdown) {
+    return c.json({ error: `${date} 尚未生成日报` }, 404);
+  }
+  const md = `# 工作日报 · ${date}\n\n${report.markdown.trim()}\n`;
+  return new Response(md, {
+    headers: {
+      'Content-Type': 'text/markdown; charset=utf-8',
+      'Content-Disposition': `attachment; filename="worklog-daily-${date}.md"`,
+    },
+  });
+});
+
 
 const CreateWeeklyReviewSchema = z.object({
   weekKey: z.string().optional(),

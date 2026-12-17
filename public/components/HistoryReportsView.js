@@ -1,7 +1,7 @@
 import { html } from 'htm/preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { getWeekday, renderMarkdownToHtml } from '../utils/format.js';
-import { IconCopy, IconRefresh, IconSend } from '../utils/icons.js';
+import { ReportActionBar } from './ReportActionBar.js';
 
 function getTodayStr() {
   const d = new Date();
@@ -82,28 +82,14 @@ export function HistoryReportsView({
           </span>
           ${timeStr && html`<span class="view-meta">更新于 ${timeStr}</span>`}
         </div>
-        <div style="display:flex; align-items:center; gap:8px;">
-          <button class="btn" onClick=${() => onCopy(activeReport.markdown)}>
-            <${IconCopy} />
-            复制 Markdown
-          </button>
-          <button
-            class="btn"
-            disabled=${busy}
-            onClick=${() => onGenerate(activeReport.date, false)}
-          >
-            <${IconRefresh} />
-            重新生成
-          </button>
-          <button
-            class="btn ${activeReport.pushed ? '' : 'primary'}"
-            disabled=${busy}
-            onClick=${() => onPush(activeReport.date)}
-          >
-            <${IconSend} />
-            ${activeReport.pushed ? '再次推送' : '推送飞书'}
-          </button>
-        </div>
+        <${ReportActionBar}
+          pushed=${activeReport.pushed}
+          busy=${busy}
+          onCopy=${() => onCopy(activeReport.markdown)}
+          onPush=${() => onPush(activeReport.date)}
+          onRegenerate=${() => onGenerate(activeReport.date, false)}
+          exportUrl=${`/api/daily-report/${encodeURIComponent(activeReport.date)}/export.md`}
+        />
       </div>
       <div class="reports-detail-body">
         <div

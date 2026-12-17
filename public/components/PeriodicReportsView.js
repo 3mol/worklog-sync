@@ -6,12 +6,9 @@ import {
   renderMarkdownToHtml,
 } from '../utils/format.js';
 import { formatMinutesShort } from './DonutChart.js';
+import { ReportActionBar } from './ReportActionBar.js';
 import {
   IconCheck,
-  IconCopy,
-  IconDownload,
-  IconEdit,
-  IconRefresh,
   IconSend,
   IconSparkles,
 } from '../utils/icons.js';
@@ -193,43 +190,16 @@ export function PeriodicReportsView({
           </span>
           ${timeStr && html`<span class="view-meta">更新于 ${timeStr}</span>`}
         </div>
-        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-          <button
-            class="btn"
-            onClick=${editing ? () => setEditing(false) : handleStartEdit}
-          >
-            <${IconEdit} />
-            ${editing ? '取消编辑' : '编辑正文'}
-          </button>
-          <button
-            class="btn"
-            onClick=${() => onCopy(activeReport.reportMarkdown, `${typeLabel} Markdown`)}
-          >
-            <${IconCopy} />
-            复制
-          </button>
-          <a class="btn" href=${exportHref} download>
-            <${IconDownload} />
-            导出 .md
-          </a>
-          <button
-            class="btn"
-            disabled=${busy}
-            onClick=${() => onGenerate(type, activeReport.periodKey, false)}
-          >
-            <${IconRefresh} />
-            重新生成
-          </button>
-          <button
-            class="btn ${activeReport.pushed ? '' : 'primary'}"
-            disabled=${busy || editing}
-            title=${editing ? '请先保存或取消正文编辑后再推送' : ''}
-            onClick=${() => onPush(type, activeReport.periodKey)}
-          >
-            <${IconSend} />
-            ${activeReport.pushed ? '再次推送' : '推送飞书'}
-          </button>
-        </div>
+        <${ReportActionBar}
+          pushed=${activeReport.pushed}
+          busy=${busy}
+          editing=${editing}
+          onCopy=${() => onCopy(activeReport.reportMarkdown, `${typeLabel} Markdown`)}
+          onPush=${() => onPush(type, activeReport.periodKey)}
+          onRegenerate=${() => onGenerate(type, activeReport.periodKey, false)}
+          onToggleEdit=${editing ? () => setEditing(false) : handleStartEdit}
+          exportUrl=${exportHref}
+        />
       </div>
 
       <div class="reports-detail-body periodic-detail-body">

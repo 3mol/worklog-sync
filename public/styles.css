@@ -323,7 +323,8 @@ select option {
   color: var(--text);
 }
 
-button.btn {
+button.btn,
+a.btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -335,6 +336,7 @@ button.btn {
   font-size: 12.5px;
   font-weight: 500;
   font-family: inherit;
+  text-decoration: none;
   cursor: pointer;
   background: var(--surface-2);
   color: var(--text);
@@ -342,12 +344,14 @@ button.btn {
   white-space: nowrap;
 }
 
-button.btn.icon-btn {
+button.btn.icon-btn,
+a.btn.icon-btn {
   width: 30px;
   padding: 0;
 }
 
-button.btn:hover:not(:disabled) {
+button.btn:hover:not(:disabled),
+a.btn:hover {
   background: var(--surface-hover);
   border-color: var(--border-strong);
 }
@@ -357,34 +361,40 @@ button.btn:disabled {
   cursor: not-allowed;
 }
 
-button.btn.primary {
+button.btn.primary,
+a.btn.primary {
   background: var(--accent);
   border-color: var(--accent);
   color: #ffffff;
 }
 
-button.btn.primary:hover:not(:disabled) {
+button.btn.primary:hover:not(:disabled),
+a.btn.primary:hover {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
 }
 
-button.btn.success {
+button.btn.success,
+a.btn.success {
   background: var(--success-bg);
   border-color: var(--success-border);
   color: var(--success-text);
 }
 
-button.btn.success:hover:not(:disabled) {
+button.btn.success:hover:not(:disabled),
+a.btn.success:hover {
   background: var(--success-hover);
 }
 
-button.btn.ghost {
+button.btn.ghost,
+a.btn.ghost {
   background: transparent;
   border-color: transparent;
   color: var(--text-secondary);
 }
 
-button.btn.ghost:hover:not(:disabled) {
+button.btn.ghost:hover:not(:disabled),
+a.btn.ghost:hover {
   background: var(--surface-hover);
   color: var(--text);
 }
@@ -406,7 +416,8 @@ button.btn.danger:hover:not(:disabled) {
   border-color: rgba(239, 68, 68, 0.45);
 }
 
-button.btn.sm {
+button.btn.sm,
+a.btn.sm {
   height: 26px;
   padding: 3px 9px;
   font-size: 12px;
