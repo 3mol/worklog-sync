@@ -96,7 +96,7 @@ pnpm run start:prod   # 或直接开发模式运行：pnpm run start
   - `HOST`：默认绑定 `127.0.0.1`（仅本机可访问）；如需局域网访问可显式设为 `0.0.0.0`（Web UI 无内置登录鉴权，切勿直接暴露至公网）。
   - `PORT`：默认 `3456`。
 - **数据采集**：
-  - `CLAUDE_HISTORY_PATH` / `CLAUDE_PROJECTS_DIR` / `ORCA_CONFIG_DIR` / `PI_SESSIONS_DIR`
+  - `CLAUDE_HISTORY_PATH` / `CLAUDE_PROJECTS_DIR` / `ORCA_CONFIG_DIR` / `PI_SESSIONS_DIR`：默认留空时按当前操作系统（Linux / macOS / Windows）自动探测常见安装目录（含 `CLAUDE_CONFIG_DIR`、`XDG_CONFIG_HOME`、`PI_CODING_AGENT_DIR`、Windows `APPDATA` / `LOCALAPPDATA` 等），无需手动配置；如需指定非默认路径，也可在 `.env` 或 Web UI「设置 → 数据采集」输入框中手动覆盖（留空或点「自动」即可恢复自动检测）。
   - `GIT_SCAN_DIRS`：逗号分隔的代码根目录（如 `~/IdeaProjects,~/orca/workspaces` 或 Windows 路径 `C:\Users\alice\Projects,~/Projects`），自动递归发现 Git 仓库并去重 Worktree。
   - `GIT_AUTHORS`：逗号分隔的 Git 用户名或邮箱过滤列表，留空匹配全部作者。
   - `BLOCK_GAP_MINUTES`：同一项目会话聚合间隔（分钟，默认 `30`）。
