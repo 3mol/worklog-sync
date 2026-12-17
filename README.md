@@ -74,7 +74,7 @@ pnpm run scan -- --hours=168  # 命令行单次扫描近 7 天记录
 完整环境变量见 `.env.example`，所有运行时配置均可在 Web UI「设置」页动态覆盖并持久化到 SQLite（`kv_state`）：
 
 - **服务监听**：
-  - `HOST`：默认绑定 `127.0.0.1`（仅本机可访问）；如需局域网访问可显式设为 `0.0.0.0`。
+  - `HOST`：默认绑定 `127.0.0.1`（仅本机可访问）；如需局域网访问可显式设为 `0.0.0.0`（Web UI 无内置登录鉴权，切勿直接暴露至公网）。
   - `PORT`：默认 `3456`。
 - **数据采集**：
   - `CLAUDE_HISTORY_PATH` / `CLAUDE_PROJECTS_DIR` / `ORCA_CONFIG_DIR` / `PI_SESSIONS_DIR`
