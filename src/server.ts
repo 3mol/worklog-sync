@@ -13,6 +13,7 @@ import {
 } from './config-store.js';
 import { WorklogDatabase } from './db/sqlite.js';
 import { isProjectAllowedForReport } from './services/report-whitelist.js';
+import { shouldRedirectToMobile } from './services/user-agent.js';
 import {
   formatLocalDate,
   getJobStatus,
@@ -1324,7 +1325,32 @@ app.get('/vendor/:file', (c) => {
 });
 
 app.get('/', (c) => {
+  const userAgent = c.req.header('user-agent');
+  const viewParam = c.req.query('view');
+  if (shouldRedirectToMobile(userAgent, viewParam)) {
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: '/mobile',
+        Vary: 'User-Agent',
+        'Cache-Control': 'no-cache',
+      },
+    });
+  }
   const htmlPath = path.resolve(process.cwd(), 'public', 'index.html');
+  const resp = serveLocalFile(htmlPath);
+  if (!resp) return c.notFound();
+  resp.headers.set('Vary', 'User-Agent');
+  return resp;
+});
+
+app.get('/mobile', (c) => {
+  const htmlPath = path.resolve(process.cwd(), 'public', 'mobile.html');
+  return serveLocalFile(htmlPath) ?? c.notFound();
+});
+
+app.get('/mobile/', (c) => {
+  const htmlPath = path.resolve(process.cwd(), 'public', 'mobile.html');
   return serveLocalFile(htmlPath) ?? c.notFound();
 });
 

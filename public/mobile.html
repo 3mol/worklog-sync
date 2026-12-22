@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="mobile-page">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>待上报飞书 · Worklog Sync</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('worklog-theme');
+        var theme = saved === 'light' || saved === 'dark'
+          ? saved
+          : (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+        document.documentElement.dataset.theme = theme;
+      } catch (e) {
+        document.documentElement.dataset.theme = 'dark';
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="/styles.css" />
+  <script type="importmap">
+  {
+    "imports": {
+      "preact": "/vendor/preact.mjs",
+      "preact/hooks": "/vendor/preact-hooks.mjs",
+      "htm": "/vendor/htm.mjs",
+      "htm/preact": "/vendor/htm-preact.mjs"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module" src="/mobile.js"></script>
+</body>
+</html>

@@ -18,6 +18,23 @@
       }
     })();
   </script>
+  <script>
+    (function () {
+      try {
+        var view = new URLSearchParams(window.location.search).get('view');
+        if (view === 'desktop') return;
+        var ua = navigator.userAgent || '';
+        var isMobile =
+          !/iPad/i.test(ua) &&
+          /iPhone|iPod|Android.*Mobile|Windows Phone|IEMobile|Opera Mini|BlackBerry|BB10|webOS|HarmonyOS.*Phone/i.test(ua);
+        if (view === 'mobile' || isMobile) {
+          window.location.replace('/mobile' + (window.location.hash || ''));
+        }
+      } catch (e) {
+        // Ignore fallback redirect errors
+      }
+    })();
+  </script>
   <link rel="stylesheet" href="/styles.css" />
   <script type="importmap">
   {
