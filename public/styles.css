@@ -3910,13 +3910,38 @@ html.mobile-page #app {
   gap: 10px;
 }
 
+.mobile-filter-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .mobile-tabs {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   overflow-x: auto;
   padding-bottom: 2px;
   -webkit-overflow-scrolling: touch;
+}
+
+.mobile-range-switch {
+  flex-shrink: 0;
+  background: var(--surface);
+}
+
+.mobile-range-switch .seg-btn {
+  padding: 3px 9px;
+  white-space: nowrap;
+}
+
+.mobile-empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
 }
 
 .mobile-tab {

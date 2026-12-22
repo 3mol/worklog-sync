@@ -16,6 +16,12 @@ import {
   IconUpload,
 } from './utils/icons.js';
 
+function getLocalDateOffsetStr(offsetDays = 0) {
+  const now = new Date();
+  const dt = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offsetDays);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
 function groupItemsByDate(items) {
   const map = new Map();
   for (const item of items) {
@@ -39,6 +45,7 @@ function MobileApp() {
     document.documentElement.dataset.theme === 'light' ? 'light' : 'dark',
   );
   const [filterTab, setFilterTab] = useState('todo'); // 'todo' | 'reported' | 'filtered'
+  const [rangeMode, setRangeMode] = useState('recent2d'); // 'recent2d' | 'all'
   const [items, setItems] = useState([]);
   const [excludeProjects, setExcludeProjects] = useState([]);
   const [reportWhitelist, setReportWhitelist] = useState([]);
@@ -51,6 +58,7 @@ function MobileApp() {
   const [toast, setToast] = useState(null);
 
   const toastTimerRef = useRef(null);
+  const fetchSeqRef = useRef(0);
 
   function showToast(msg, isError = false) {
     setToast({ msg, isError });
@@ -69,15 +77,21 @@ function MobileApp() {
     }
   }
 
-  async function loadAll({ silent = false } = {}) {
+  async function loadAll({ silent = false, range = rangeMode } = {}) {
+    const seq = ++fetchSeqRef.current;
     if (!silent) {
       setRefreshing(true);
     }
+    const timelineUrl =
+      range === 'recent2d'
+        ? `/api/timeline?startDate=${encodeURIComponent(getLocalDateOffsetStr(-1))}&endDate=${encodeURIComponent(getLocalDateOffsetStr(0))}`
+        : '/api/timeline';
     try {
       const [cfgRes, tlRes] = await Promise.all([
         fetch('/api/config'),
-        fetch('/api/timeline'),
+        fetch(timelineUrl),
       ]);
+      if (seq !== fetchSeqRef.current) return;
       if (cfgRes.ok) {
         const cfg = await cfgRes.json();
         setExcludeProjects(Array.isArray(cfg.excludeProjects) ? cfg.excludeProjects : []);
@@ -89,19 +103,23 @@ function MobileApp() {
         setItems(Array.isArray(data.items) ? data.items : []);
       }
     } catch {
-      if (!silent) showToast('刷新失败，请稍后重试', true);
+      if (seq === fetchSeqRef.current && !silent) {
+        showToast('刷新失败，请稍后重试', true);
+      }
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }
 
   useEffect(() => {
-    loadAll({ silent: true });
+    loadAll({ silent: true, range: rangeMode });
 
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
-        loadAll({ silent: true });
+        loadAll({ silent: true, range: rangeMode });
       }
     };
     const onKeyDown = (e) => {
@@ -115,6 +133,11 @@ function MobileApp() {
     return () => {
       document.removeEventListener('visibilitychange', onVisible);
       document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [rangeMode]);
+
+  useEffect(() => {
+    return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
   }, []);
@@ -346,34 +369,63 @@ function MobileApp() {
         `}
 
         <div class="mobile-filter-bar">
-          <div class="mobile-tabs" role="tablist">
-            <button
-              class="mobile-tab ${filterTab === 'todo' ? 'active' : ''}"
-              role="tab"
-              aria-selected=${filterTab === 'todo'}
-              onClick=${() => setFilterTab('todo')}
-            >
-              待上报 <span class="mobile-tab-count">${todoItems.length}</span>
-            </button>
-            <button
-              class="mobile-tab ${filterTab === 'reported' ? 'active' : ''}"
-              role="tab"
-              aria-selected=${filterTab === 'reported'}
-              onClick=${() => setFilterTab('reported')}
-            >
-              已上报 <span class="mobile-tab-count">${reportedItems.length}</span>
-            </button>
-            ${filteredOutDraftItems.length > 0 &&
-            html`
+          <div class="mobile-filter-top">
+            <div class="mobile-tabs" role="tablist">
               <button
-                class="mobile-tab ${filterTab === 'filtered' ? 'active' : ''}"
+                class="mobile-tab ${filterTab === 'todo' ? 'active' : ''}"
                 role="tab"
-                aria-selected=${filterTab === 'filtered'}
-                onClick=${() => setFilterTab('filtered')}
+                aria-selected=${filterTab === 'todo'}
+                onClick=${() => setFilterTab('todo')}
               >
-                白名单外 <span class="mobile-tab-count">${filteredOutDraftItems.length}</span>
+                待上报 <span class="mobile-tab-count">${todoItems.length}</span>
               </button>
-            `}
+              <button
+                class="mobile-tab ${filterTab === 'reported' ? 'active' : ''}"
+                role="tab"
+                aria-selected=${filterTab === 'reported'}
+                onClick=${() => setFilterTab('reported')}
+              >
+                已上报 <span class="mobile-tab-count">${reportedItems.length}</span>
+              </button>
+              ${filteredOutDraftItems.length > 0 &&
+              html`
+                <button
+                  class="mobile-tab ${filterTab === 'filtered' ? 'active' : ''}"
+                  role="tab"
+                  aria-selected=${filterTab === 'filtered'}
+                  onClick=${() => setFilterTab('filtered')}
+                >
+                  白名单外 <span class="mobile-tab-count">${filteredOutDraftItems.length}</span>
+                </button>
+              `}
+            </div>
+
+            <div class="seg-control mobile-range-switch" role="group" aria-label="时间范围">
+              <button
+                class="seg-btn ${rangeMode === 'recent2d' ? 'active' : ''}"
+                aria-pressed=${rangeMode === 'recent2d'}
+                onClick=${() => {
+                  if (rangeMode !== 'recent2d') {
+                    setRefreshing(true);
+                    setRangeMode('recent2d');
+                  }
+                }}
+              >
+                近两天
+              </button>
+              <button
+                class="seg-btn ${rangeMode === 'all' ? 'active' : ''}"
+                aria-pressed=${rangeMode === 'all'}
+                onClick=${() => {
+                  if (rangeMode !== 'all') {
+                    setRefreshing(true);
+                    setRangeMode('all');
+                  }
+                }}
+              >
+                全部
+              </button>
+            </div>
           </div>
 
           ${filterTab === 'todo' &&
@@ -401,20 +453,43 @@ function MobileApp() {
                 <div class="mobile-empty">
                   <div class="mobile-empty-title">
                     ${filterTab === 'todo'
-                      ? '暂无待上报飞书的记录'
+                      ? rangeMode === 'recent2d'
+                        ? '近两天暂无待上报飞书的记录'
+                        : '暂无待上报飞书的记录'
                       : filterTab === 'reported'
-                        ? '暂无已上报记录'
-                        : '暂无白名单外的草稿记录'}
+                        ? rangeMode === 'recent2d'
+                          ? '近两天暂无已上报记录'
+                          : '暂无已上报记录'
+                        : rangeMode === 'recent2d'
+                          ? '近两天暂无白名单外的草稿记录'
+                          : '暂无白名单外的草稿记录'}
                   </div>
                   <div class="mobile-empty-sub">
-                    ${filterTab === 'todo'
-                      ? '所有符合条件的记录都已处理完成，或可刷新同步最新状态。'
-                      : '切换上方标签页查看其他状态记录。'}
+                    ${rangeMode === 'recent2d'
+                      ? '当前仅展示今天与昨天的工作记录，可切换到「全部」查看更早记录。'
+                      : filterTab === 'todo'
+                        ? '所有符合条件的记录都已处理完成，或可刷新同步最新状态。'
+                        : '切换上方标签页查看其他状态记录。'}
                   </div>
-                  <button class="btn sm" onClick=${() => loadAll()} disabled=${refreshing}>
-                    <${IconRefresh} />
-                    刷新
-                  </button>
+                  <div class="mobile-empty-actions">
+                    ${rangeMode === 'recent2d' &&
+                    html`
+                      <button
+                        class="btn sm primary"
+                        disabled=${refreshing}
+                        onClick=${() => {
+                          setRefreshing(true);
+                          setRangeMode('all');
+                        }}
+                      >
+                        查看全部
+                      </button>
+                    `}
+                    <button class="btn sm" onClick=${() => loadAll()} disabled=${refreshing}>
+                      <${IconRefresh} />
+                      刷新
+                    </button>
+                  </div>
                 </div>
               `
             : html`
