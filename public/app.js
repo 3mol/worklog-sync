@@ -16,6 +16,7 @@ import { SyncSplitButton } from './components/SyncSplitButton.js';
 import { UnifiedDateBar, getWeekDatesFor } from './components/UnifiedDateBar.js';
 import { TimeAllocationPanel } from './components/TimeAllocationPanel.js';
 import { getWeekday } from './utils/format.js';
+import { isMobileUserAgent } from './utils/device.js';
 import {
   IconBan,
   IconCheck,
@@ -850,6 +851,8 @@ function App() {
   const inspectedItem =
     timelineItems.find((i) => i.id === selectedGanttId) || inspectedExternalItem || null;
 
+  const isMobileBrowser = isMobileUserAgent(navigator.userAgent);
+
   return html`
     <div class="app-shell">
       <header class="top-header">
@@ -906,6 +909,8 @@ function App() {
         </div>
 
         <div class="header-right">
+          ${isMobileBrowser &&
+          html`<a class="btn sm" href="/mobile">上报清单</a>`}
           ${health &&
           html`
             <div class="status-pills">
