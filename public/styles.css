@@ -4209,8 +4209,14 @@ html.mobile-page #app {
 }
 
 .mobile-toast {
+  top: auto;
+  right: auto;
+  left: 50%;
+  transform: translateX(-50%);
   bottom: calc(74px + env(safe-area-inset-bottom));
+  width: max-content;
   max-width: calc(100vw - 24px);
+  height: auto;
 }
 
 /* Prevent iOS zoom on modal inputs & stack form fields on narrow screens */
