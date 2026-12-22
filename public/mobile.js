@@ -32,9 +32,11 @@ function groupItemsByDate(items) {
   const dates = Array.from(map.keys()).sort((a, b) => b.localeCompare(a));
   return dates.map((date) => {
     const list = map.get(date).slice().sort((a, b) => {
-      const cmp = String(a.startTime || '').localeCompare(String(b.startTime || ''));
-      if (cmp !== 0) return cmp;
-      return (a.id || 0) - (b.id || 0);
+      const startCmp = String(b.startTime || '').localeCompare(String(a.startTime || ''));
+      if (startCmp !== 0) return startCmp;
+      const endCmp = String(b.endTime || '').localeCompare(String(a.endTime || ''));
+      if (endCmp !== 0) return endCmp;
+      return (b.id || 0) - (a.id || 0);
     });
     return { date, items: list };
   });
