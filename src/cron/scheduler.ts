@@ -10,6 +10,7 @@ import {
 } from '../services/pipeline.js';
 import { sendFeishuReviewReminder } from '../integrations/feishu-bot.js';
 import { WEEKLY_STEP_DEFS, getCurrentWeekContext } from '../services/weekly-review.js';
+import { safeRecordActivityLog } from '../services/activity-logs.js';
 import {
   parseDailyReportCronList,
   resolveCronTriggerHHMM,
@@ -59,6 +60,7 @@ export function reloadCronScheduler(db: WorklogDatabase): void {
         `[cron] 已启动定时增量扫描 (${scanCron}, LLM分析=${cfg.cronScanAnalyze}, 群提醒=${cfg.cronScanNotify})`,
       );
       scanTask = cron.schedule(scanCron, async () => {
+        const startedAt = Date.now();
         const liveCfg = getRuntimeConfig(db);
         try {
           console.log('[cron] 开始定时增量扫描...');
@@ -66,17 +68,69 @@ export function reloadCronScheduler(db: WorklogDatabase): void {
             const result = await runScanAndSummarize(db, {
               notifyBot: liveCfg.cronScanNotify,
             });
+            const summary = `定时扫描+分析：原始 ${result.rawCount} 条，新增节点 ${result.insertedItems.length} 条`;
             console.log(
               `[cron] 扫描+整理完成: 原始 ${result.rawCount} 条 -> 新增节点 ${result.insertedItems.length} 条, 提醒: ${result.botMessage}`,
             );
+            safeRecordActivityLog(db, {
+              category: 'scan',
+              action: 'cron_scan_and_analyze',
+              triggerSource: 'cron',
+              status:
+                result.insertedItems.length > 0 || result.rawCount > 0
+                  ? 'success'
+                  : 'skipped',
+              summary,
+              durationMs: Date.now() - startedAt,
+              details: {
+                rawCount: result.rawCount,
+                blockCount: result.blockCount,
+                skippedBlockCount: result.skippedBlockCount,
+                insertedCount: result.insertedItems.length,
+                usedLlm: result.usedLlm,
+                botNotified: result.botNotified,
+                botMessage: result.botMessage,
+              },
+            });
           } else {
             const scanRes = await runScanOnly(db);
+            const summary =
+              scanRes.newRawInserted > 0
+                ? `定时扫描完成：提取 ${scanRes.rawCount} 条，新增入库 ${scanRes.newRawInserted} 条，待分析 ${scanRes.pendingBlocks.length} 块`
+                : `定时扫描完成：无新增记录（提取 ${scanRes.rawCount} 条，待分析 ${scanRes.pendingBlocks.length} 块）`;
             console.log(
               `[cron] 增量扫描完成 (0 Token): 提取 ${scanRes.rawCount} 条, 新增入库 ${scanRes.newRawInserted} 条, 待分析块 ${scanRes.pendingBlocks.length} 个`,
             );
+            safeRecordActivityLog(db, {
+              category: 'scan',
+              action: 'cron_scan',
+              triggerSource: 'cron',
+              status: scanRes.newRawInserted > 0 ? 'success' : 'skipped',
+              summary,
+              durationMs: Date.now() - startedAt,
+              details: {
+                rawCount: scanRes.rawCount,
+                newRawInserted: scanRes.newRawInserted,
+                totalBlockCount: scanRes.totalBlockCount,
+                skippedBlockCount: scanRes.skippedBlockCount,
+                pendingCount: scanRes.pendingBlocks.length,
+                datesFound: scanRes.datesFound,
+                bySource: scanRes.bySource,
+              },
+            });
           }
         } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
           console.error('[cron] 定时增量扫描失败:', err);
+          safeRecordActivityLog(db, {
+            category: 'scan',
+            action: liveCfg.cronScanAnalyze ? 'cron_scan_and_analyze' : 'cron_scan',
+            triggerSource: 'cron',
+            status: 'failed',
+            summary: `定时增量扫描失败: ${msg}`,
+            durationMs: Date.now() - startedAt,
+            details: { error: msg },
+          });
         }
       });
     }
@@ -93,16 +147,28 @@ export function reloadCronScheduler(db: WorklogDatabase): void {
       }
       console.log(`[cron] 已启动每日日报汇报任务 (${expr})`);
       const task = cron.schedule(expr, async () => {
+        const startedAt = Date.now();
         try {
           const triggerHHMM = resolveCronTriggerHHMM(expr, new Date());
           console.log(`[cron] 触发定时日报 (${expr} @ ${triggerHHMM})：开始扫描、分析与汇报...`);
           const result = await runDailyReport(db, {
             notify: true,
             scheduledTriggerHHMM: triggerHHMM,
+            triggerSource: 'cron',
           });
           console.log(`[cron] 日报结果 (${triggerHHMM}): ${result.message}`);
         } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
           console.error(`[cron] 每日日报任务执行失败 (${expr}):`, err);
+          safeRecordActivityLog(db, {
+            category: 'daily_report',
+            action: 'daily_report_run',
+            triggerSource: 'cron',
+            status: 'failed',
+            summary: `定时日报任务执行失败 (${expr}): ${msg}`,
+            durationMs: Date.now() - startedAt,
+            details: { cronExpr: expr, error: msg },
+          });
         }
       });
       dailyTasks.push(task);
@@ -118,6 +184,7 @@ export function reloadCronScheduler(db: WorklogDatabase): void {
     } else {
       console.log(`[cron] 已启动每周复盘寄生时间提醒 (${reviewCron}，周末自动静默)`);
       reviewTask = cron.schedule(reviewCron, async () => {
+        const startedAt = Date.now();
         try {
           const ctx = getCurrentWeekContext();
           if (ctx.isWeekend) {
@@ -149,8 +216,36 @@ export function reloadCronScheduler(db: WorklogDatabase): void {
             },
           );
           console.log(`[cron] 复盘提醒结果: ${res.message}`);
+          safeRecordActivityLog(db, {
+            category: 'bot_notify',
+            action: 'review_reminder',
+            triggerSource: 'cron',
+            status: res.sent ? 'success' : 'skipped',
+            targetDate: ctx.weekKey,
+            summary: res.sent
+              ? `已推送${stepDef.dayLabel}复盘提醒（${stepDef.title}）`
+              : `跳过复盘提醒：${res.message}`,
+            durationMs: Date.now() - startedAt,
+            details: {
+              weekKey: ctx.weekKey,
+              dayLabel: stepDef.dayLabel,
+              stepTitle: stepDef.title,
+              sent: res.sent,
+              pushMessage: res.message,
+            },
+          });
         } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
           console.error('[cron] 每周复盘提醒执行失败:', err);
+          safeRecordActivityLog(db, {
+            category: 'bot_notify',
+            action: 'review_reminder',
+            triggerSource: 'cron',
+            status: 'failed',
+            summary: `每周复盘提醒执行失败: ${msg}`,
+            durationMs: Date.now() - startedAt,
+            details: { error: msg },
+          });
         }
       });
     }
@@ -167,7 +262,11 @@ export function reloadCronScheduler(db: WorklogDatabase): void {
       weeklyReportTask = cron.schedule(weeklyCron, async () => {
         try {
           console.log('[cron] 开始生成并推送本周周报...');
-          const result = await runPeriodicReport(db, { periodType: 'week', notify: true });
+          const result = await runPeriodicReport(db, {
+            periodType: 'week',
+            notify: true,
+            triggerSource: 'cron',
+          });
           console.log(`[cron] 周报结果: ${result.message}`);
         } catch (err) {
           console.error('[cron] 每周周报任务执行失败:', err);
@@ -194,7 +293,11 @@ export function reloadCronScheduler(db: WorklogDatabase): void {
             if (now.getDate() !== lastDay) return;
           }
           console.log('[cron] 开始生成并推送本月月报...');
-          const result = await runPeriodicReport(db, { periodType: 'month', notify: true });
+          const result = await runPeriodicReport(db, {
+            periodType: 'month',
+            notify: true,
+            triggerSource: 'cron',
+          });
           console.log(`[cron] 月报结果: ${result.message}`);
         } catch (err) {
           console.error('[cron] 每月月报任务执行失败:', err);

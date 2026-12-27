@@ -19,6 +19,10 @@ import {
 } from './analytics.js';
 import { getTodayLocalDate } from './pipeline.js';
 import { getWeekBoundsFromWeekKey, isValidWeekKey } from './weekly-review.js';
+import {
+  safeRecordActivityLog,
+  type ActivityLogTrigger,
+} from './activity-logs.js';
 
 export class PeriodValidationError extends Error {
   constructor(message: string) {
@@ -71,131 +75,212 @@ export async function runPeriodicReport(
     periodType: PeriodicReportType;
     periodKey?: string;
     notify?: boolean;
+    triggerSource?: ActivityLogTrigger;
   },
 ): Promise<RunPeriodicReportResult> {
-  const bounds = resolvePeriodBounds(options.periodType, options.periodKey);
-  const excludeProjects = db.getExcludeProjects();
-  const excludeSet = new Set(excludeProjects);
-
-  const rawItems = db
-    .listTimelineItemsByDateRange(bounds.startDate, bounds.endDate)
-    .filter((item) => item.status !== 'ignored' && !excludeSet.has(item.project))
-    .sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime));
-
+  const startedAt = Date.now();
+  const triggerSource: ActivityLogTrigger = options.triggerSource ?? 'manual';
+  const category = options.periodType === 'week' ? 'weekly_report' : 'monthly_report';
+  const action =
+    options.periodType === 'week' ? 'weekly_report_run' : 'monthly_report_run';
   const label = options.periodType === 'week' ? '周报' : '月报';
-  if (rawItems.length === 0) {
-    return {
+  const bounds = resolvePeriodBounds(options.periodType, options.periodKey);
+
+  try {
+    const excludeProjects = db.getExcludeProjects();
+    const excludeSet = new Set(excludeProjects);
+
+    const rawItems = db
+      .listTimelineItemsByDateRange(bounds.startDate, bounds.endDate)
+      .filter((item) => item.status !== 'ignored' && !excludeSet.has(item.project))
+      .sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime));
+
+    if (rawItems.length === 0) {
+      const message = `${bounds.periodKey}（${bounds.startDate} ~ ${bounds.endDate}）暂无有效工作记录，跳过${label}生成`;
+      safeRecordActivityLog(db, {
+        category,
+        action,
+        triggerSource,
+        status: 'skipped',
+        targetDate: bounds.periodKey,
+        summary: message,
+        durationMs: Date.now() - startedAt,
+        details: {
+          startDate: bounds.startDate,
+          endDate: bounds.endDate,
+          itemCount: 0,
+        },
+      });
+      return {
+        periodType: options.periodType,
+        periodKey: bounds.periodKey,
+        hasWorklog: false,
+        sent: false,
+        message,
+        report: null,
+      };
+    }
+
+    const stats = computePeriodStats(rawItems, {
+      startDate: bounds.startDate,
+      endDate: bounds.endDate,
+      excludeProjects,
+      includeExcluded: false,
+      granularity: options.periodType,
+    });
+
+    const cfg = getRuntimeConfig(db);
+    const llmConfig = {
+      apiKey: cfg.openaiApiKey,
+      baseUrl: cfg.openaiBaseUrl,
+      model: cfg.openaiModel,
+    };
+
+    const generated =
+      options.periodType === 'week'
+        ? await generateWeeklyReportAndHighlights(
+            {
+              periodKey: bounds.periodKey,
+              startDate: bounds.startDate,
+              endDate: bounds.endDate,
+              items: rawItems,
+              stats,
+              weeklyReview: db.getWeeklyReview(bounds.periodKey),
+            },
+            llmConfig,
+          )
+        : await generateMonthlyReportAndHighlights(
+            {
+              periodKey: bounds.periodKey,
+              startDate: bounds.startDate,
+              endDate: bounds.endDate,
+              items: rawItems,
+              stats,
+              weeklyReports: db.listPeriodicReportsByDateRange(
+                'week',
+                bounds.startDate,
+                bounds.endDate,
+              ),
+              weeklyReviews: db.listWeeklyReviewsByDateRange(
+                bounds.startDate,
+                bounds.endDate,
+              ),
+            },
+            llmConfig,
+          );
+
+    if (generated.usage) {
+      db.recordTokenUsage({
+        operation: options.periodType === 'week' ? 'weekly_report' : 'monthly_report',
+        model: generated.usage.model,
+        targetDate: bounds.periodKey,
+        promptTokens: generated.usage.promptTokens,
+        completionTokens: generated.usage.completionTokens,
+        totalTokens: generated.usage.totalTokens,
+        durationMs: generated.usage.durationMs,
+        success: generated.usedLlm,
+      });
+    }
+
+    let saved = db.upsertPeriodicReport({
       periodType: options.periodType,
       periodKey: bounds.periodKey,
-      hasWorklog: false,
-      sent: false,
-      message: `${bounds.periodKey}（${bounds.startDate} ~ ${bounds.endDate}）暂无有效工作记录，跳过${label}生成`,
-      report: null,
-    };
-  }
+      startDate: bounds.startDate,
+      endDate: bounds.endDate,
+      reportMarkdown: generated.reportMarkdown,
+      highlights: generated.highlights,
+      stats,
+      itemCount: rawItems.length,
+      usedLlm: generated.usedLlm,
+      pushed: false,
+    });
 
-  const stats = computePeriodStats(rawItems, {
-    startDate: bounds.startDate,
-    endDate: bounds.endDate,
-    excludeProjects,
-    includeExcluded: false,
-    granularity: options.periodType,
-  });
-
-  const cfg = getRuntimeConfig(db);
-  const llmConfig = {
-    apiKey: cfg.openaiApiKey,
-    baseUrl: cfg.openaiBaseUrl,
-    model: cfg.openaiModel,
-  };
-
-  const generated =
-    options.periodType === 'week'
-      ? await generateWeeklyReportAndHighlights(
-          {
-            periodKey: bounds.periodKey,
-            startDate: bounds.startDate,
-            endDate: bounds.endDate,
-            items: rawItems,
-            stats,
-            weeklyReview: db.getWeeklyReview(bounds.periodKey),
-          },
-          llmConfig,
-        )
-      : await generateMonthlyReportAndHighlights(
-          {
-            periodKey: bounds.periodKey,
-            startDate: bounds.startDate,
-            endDate: bounds.endDate,
-            items: rawItems,
-            stats,
-            weeklyReports: db.listPeriodicReportsByDateRange(
-              'week',
-              bounds.startDate,
-              bounds.endDate,
-            ),
-            weeklyReviews: db.listWeeklyReviewsByDateRange(
-            bounds.startDate,
-            bounds.endDate,
-          ),
+    if (options.notify) {
+      const pushRes = await sendFeishuPeriodicReport(saved, {
+        webhookUrl: cfg.feishuWebhookUrl,
+        webhookSecret: cfg.feishuWebhookSecret,
+        webUiUrl: cfg.webUiUrl,
+      });
+      if (pushRes.sent) {
+        saved =
+          db.patchPeriodicReport(options.periodType, bounds.periodKey, { pushed: true }) ?? saved;
+      }
+      safeRecordActivityLog(db, {
+        category,
+        action,
+        triggerSource,
+        status: 'success',
+        targetDate: bounds.periodKey,
+        summary: `已生成 ${bounds.periodKey} ${label}（${rawItems.length} 项 / ${saved.highlights.length} 条亮点，${pushRes.sent ? '飞书已推送' : `未推送：${pushRes.message}`}）`,
+        durationMs: Date.now() - startedAt,
+        details: {
+          startDate: bounds.startDate,
+          endDate: bounds.endDate,
+          itemCount: rawItems.length,
+          highlightsCount: saved.highlights.length,
+          usedLlm: generated.usedLlm,
+          notifyRequested: true,
+          sent: pushRes.sent,
+          pushMessage: pushRes.message,
+          ...(generated.usage ? { tokenUsage: generated.usage } : {}),
         },
-        llmConfig,
-      );
-
-  if (generated.usage) {
-    db.recordTokenUsage({
-      operation: options.periodType === 'week' ? 'weekly_report' : 'monthly_report',
-      model: generated.usage.model,
-      targetDate: bounds.periodKey,
-      promptTokens: generated.usage.promptTokens,
-      completionTokens: generated.usage.completionTokens,
-      totalTokens: generated.usage.totalTokens,
-      durationMs: generated.usage.durationMs,
-      success: generated.usedLlm,
-    });
-  }
-
-  let saved = db.upsertPeriodicReport({
-    periodType: options.periodType,
-    periodKey: bounds.periodKey,
-    startDate: bounds.startDate,
-    endDate: bounds.endDate,
-    reportMarkdown: generated.reportMarkdown,
-    highlights: generated.highlights,
-    stats,
-    itemCount: rawItems.length,
-    usedLlm: generated.usedLlm,
-    pushed: false,
-  });
-
-  if (options.notify) {
-    const pushRes = await sendFeishuPeriodicReport(saved, {
-      webhookUrl: cfg.feishuWebhookUrl,
-      webhookSecret: cfg.feishuWebhookSecret,
-      webUiUrl: cfg.webUiUrl,
-    });
-    if (pushRes.sent) {
-      saved =
-        db.patchPeriodicReport(options.periodType, bounds.periodKey, { pushed: true }) ?? saved;
+      });
+      return {
+        periodType: options.periodType,
+        periodKey: bounds.periodKey,
+        hasWorklog: true,
+        sent: pushRes.sent,
+        message: pushRes.message,
+        report: saved,
+      };
     }
+
+    const message = `已生成 ${bounds.periodKey} ${label}与 ${saved.highlights.length} 条工作亮点`;
+    safeRecordActivityLog(db, {
+      category,
+      action,
+      triggerSource,
+      status: 'success',
+      targetDate: bounds.periodKey,
+      summary: message,
+      durationMs: Date.now() - startedAt,
+      details: {
+        startDate: bounds.startDate,
+        endDate: bounds.endDate,
+        itemCount: rawItems.length,
+        highlightsCount: saved.highlights.length,
+        usedLlm: generated.usedLlm,
+        notifyRequested: false,
+        sent: false,
+        ...(generated.usage ? { tokenUsage: generated.usage } : {}),
+      },
+    });
     return {
       periodType: options.periodType,
       periodKey: bounds.periodKey,
       hasWorklog: true,
-      sent: pushRes.sent,
-      message: pushRes.message,
+      sent: false,
+      message,
       report: saved,
     };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    safeRecordActivityLog(db, {
+      category,
+      action,
+      triggerSource,
+      status: 'failed',
+      targetDate: bounds.periodKey,
+      summary: `${bounds.periodKey} ${label}执行失败: ${msg}`,
+      durationMs: Date.now() - startedAt,
+      details: {
+        startDate: bounds.startDate,
+        endDate: bounds.endDate,
+        error: msg,
+      },
+    });
+    throw err;
   }
-
-  return {
-    periodType: options.periodType,
-    periodKey: bounds.periodKey,
-    hasWorklog: true,
-    sent: false,
-    message: `已生成 ${bounds.periodKey} ${label}与 ${saved.highlights.length} 条工作亮点`,
-    report: saved,
-  };
 }
 
 export function computePeriodAllocation(

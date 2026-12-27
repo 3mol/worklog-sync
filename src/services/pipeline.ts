@@ -40,6 +40,10 @@ import {
   selectRolling24hReportItems,
   selectScheduledReportItems,
 } from './daily-report-window.js';
+import {
+  safeRecordActivityLog,
+  type ActivityLogTrigger,
+} from './activity-logs.js';
 
 export {
   getOffsetLocalDate,
@@ -491,7 +495,13 @@ export async function runAnalyzeBlocks(
 export function triggerAsyncAnalyze(
   db: WorklogDatabase,
   pendingBlocks: ActivityBlock[],
-  options: { notifyBot?: boolean; concurrency?: number; createNewVersion?: boolean } = {},
+  options: {
+    notifyBot?: boolean;
+    concurrency?: number;
+    createNewVersion?: boolean;
+    triggerSource?: ActivityLogTrigger;
+    rangeLabel?: string;
+  } = {},
 ): { started: boolean; jobId: number; blocksCount: number; concurrency: number } {
   const cfg = getRuntimeConfig(db);
   const concurrency = normalizeAnalyzeConcurrency(
@@ -507,8 +517,16 @@ export function triggerAsyncAnalyze(
     };
   }
 
-  const distinctDays = new Set(pendingBlocks.map((b) => b.date)).size;
+  const distinctDates = [...new Set(pendingBlocks.map((b) => b.date))].sort();
+  const distinctDays = distinctDates.length;
   const effectiveConcurrency = Math.min(concurrency, Math.max(1, distinctDays));
+  const targetDateLabel =
+    options.rangeLabel ||
+    (distinctDays === 1
+      ? distinctDates[0]
+      : `${distinctDates[0]} ~ ${distinctDates[distinctDays - 1]}`);
+  const triggerSource: ActivityLogTrigger = options.triggerSource ?? 'manual';
+  const startedAt = Date.now();
   const jobId = jobStatus.lastJobId + 1;
   jobStatus.lastJobId = jobId;
   jobStatus.analyzeRunning = true;
@@ -542,7 +560,8 @@ export function triggerAsyncAnalyze(
         res.tokenUsage.totalTokens > 0
           ? `，消耗 ${res.tokenUsage.totalTokens.toLocaleString()} tokens`
           : '';
-      if (res.failedDays.length > 0 && res.insertedItems.length === 0) {
+      const isFailed = res.failedDays.length > 0 && res.insertedItems.length === 0;
+      if (isFailed) {
         const reasonTip = res.lastError ? `：${res.lastError}` : '';
         const errMsg = `分析未完成（${res.failedDays.join(', ')}）${reasonTip}，未写入不可读兜底结果${tokenTip}`;
         jobStatus.lastError = errMsg;
@@ -555,10 +574,47 @@ export function triggerAsyncAnalyze(
             : '';
         jobStatus.lastMessage = `分析完成（${distinctDays} 天）${modeTip}：新增 ${res.insertedItems.length} 个节点${tokenTip}${failTip}`;
       }
+      safeRecordActivityLog(db, {
+        category: 'analyze',
+        action: options.createNewVersion ? 'reanalyze_blocks' : 'analyze_blocks',
+        triggerSource,
+        status: isFailed ? 'failed' : 'success',
+        targetDate: targetDateLabel,
+        summary: jobStatus.lastMessage,
+        durationMs: Date.now() - startedAt,
+        details: {
+          days: distinctDates,
+          blocksCount: pendingBlocks.length,
+          insertedCount: res.insertedItems.length,
+          failedDays: res.failedDays,
+          usedLlm: res.usedLlm,
+          createNewVersion: Boolean(options.createNewVersion),
+          concurrency: effectiveConcurrency,
+          tokenUsage: res.tokenUsage,
+          botNotified: res.botNotified,
+          ...(res.lastError ? { error: res.lastError } : {}),
+        },
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       jobStatus.lastError = msg;
       jobStatus.lastMessage = `分析失败: ${msg}`;
+      safeRecordActivityLog(db, {
+        category: 'analyze',
+        action: options.createNewVersion ? 'reanalyze_blocks' : 'analyze_blocks',
+        triggerSource,
+        status: 'failed',
+        targetDate: targetDateLabel,
+        summary: `分析失败: ${msg}`,
+        durationMs: Date.now() - startedAt,
+        details: {
+          days: distinctDates,
+          blocksCount: pendingBlocks.length,
+          createNewVersion: Boolean(options.createNewVersion),
+          concurrency: effectiveConcurrency,
+          error: msg,
+        },
+      });
     } finally {
       jobStatus.analyzeRunning = false;
       jobStatus.analyzeBlocksCount = 0;
@@ -714,8 +770,12 @@ export async function runDailyReport(
     isDelayedRetry?: boolean;
     retryDelayMs?: number;
     scheduledTriggerHHMM?: string;
+    triggerSource?: ActivityLogTrigger;
   } = {},
 ): Promise<DailyReportResult> {
+  const startedAt = Date.now();
+  const triggerSource: ActivityLogTrigger =
+    options.triggerSource ?? (options.isDelayedRetry ? 'retry' : 'manual');
   const todayStr = getTodayLocalDate();
   const targetDate = options.date || todayStr;
   const cfg = getRuntimeConfig(db);
@@ -738,6 +798,11 @@ export async function runDailyReport(
     ? `${targetDate}@${options.scheduledTriggerHHMM}`
     : targetDate;
 
+  let scanRes: ScanOnlyResult | null = null;
+  let analyzedBlocksCount = 0;
+  let analyzedInsertedCount = 0;
+  let windowLabel: string | undefined;
+
   const handleLlmFailure = async (
     stage: 'analyze' | 'daily_report',
     reason: string,
@@ -750,6 +815,7 @@ export async function runDailyReport(
         isDelayedRetry: true,
         retryDelayMs,
         scheduledTriggerHHMM: options.scheduledTriggerHHMM,
+        triggerSource: 'retry',
       });
       console.log(`[retry] ${targetDate} 延迟重试结果: ${retryRes.message}`);
     });
@@ -784,20 +850,41 @@ export async function runDailyReport(
     const retryTip = retryAtLabel
       ? `，已安排在 ${retryAtLabel}（5 小时后）自动重试`
       : '';
+    const message = `${targetDate} 无法完成 AI 分析（${reason}），未生成/推送不可读兜底摘要${retryTip}`;
+    safeRecordActivityLog(db, {
+      category: 'daily_report',
+      action: 'daily_report_run',
+      triggerSource,
+      status: 'failed',
+      targetDate,
+      summary: message,
+      durationMs: Date.now() - startedAt,
+      details: {
+        stage,
+        reason,
+        retryAt: sched.retryAt,
+        retryAtLabel,
+        alertSent: sent,
+        ...(options.scheduledTriggerHHMM ? { scheduledTriggerHHMM: options.scheduledTriggerHHMM } : {}),
+        ...(windowLabel ? { windowLabel } : {}),
+        scanNewRawInserted: scanRes?.newRawInserted ?? 0,
+        pendingBlocksCount: analyzedBlocksCount,
+      },
+    });
     return {
       date: targetDate,
       hasWorklog: false,
       sent,
       failed: true,
       retryAt: sched.retryAt,
-      message: `${targetDate} 无法完成 AI 分析（${reason}），未生成/推送不可读兜底摘要${retryTip}`,
+      message,
       report: null,
     };
   };
 
   // 1. Only run incremental scan when generating today's report (or delayed retry)
   if (isToday || options.isDelayedRetry) {
-    await runScanOnly(db);
+    scanRes = await runScanOnly(db);
   }
 
   // 2. Backfill uncovered blocks: if another analysis job is already running, wait for it
@@ -812,6 +899,7 @@ export async function runDailyReport(
         resolveDailyReportRawWindow(targetDate, yesterdayStr, cutoffHHMM, scheduledWin),
       )
     : getPendingBlocksFromDb(db, { date: targetDate });
+  analyzedBlocksCount = pendingBlocks.length;
   if (pendingBlocks.length > 0) {
     const distinctDays = new Set(pendingBlocks.map((b) => b.date)).size;
     jobStatus.analyzeRunning = true;
@@ -843,6 +931,7 @@ export async function runDailyReport(
       }
     }
 
+    analyzedInsertedCount = analyzeRes.insertedItems.length;
     if (llmConfigured && analyzeRes.failedDays.length > 0) {
       return handleLlmFailure(
         'analyze',
@@ -852,7 +941,6 @@ export async function runDailyReport(
   }
 
   let reportItems: TimelineItem[];
-  let windowLabel: string | undefined;
 
   if (isToday && scheduledWin) {
     const selected = selectScheduledReportItems(
@@ -887,11 +975,29 @@ export async function runDailyReport(
   }
 
   if (reportItems.length === 0) {
+    const message = `${targetDate} 无工作日志，跳过日报生成与汇报`;
+    safeRecordActivityLog(db, {
+      category: 'daily_report',
+      action: 'daily_report_run',
+      triggerSource,
+      status: 'skipped',
+      targetDate,
+      summary: message,
+      durationMs: Date.now() - startedAt,
+      details: {
+        ...(options.scheduledTriggerHHMM ? { scheduledTriggerHHMM: options.scheduledTriggerHHMM } : {}),
+        ...(windowLabel ? { windowLabel } : {}),
+        scanRawCount: scanRes?.rawCount ?? 0,
+        scanNewRawInserted: scanRes?.newRawInserted ?? 0,
+        pendingBlocksCount: analyzedBlocksCount,
+        analyzedInsertedCount,
+      },
+    });
     return {
       date: targetDate,
       hasWorklog: false,
       sent: false,
-      message: `${targetDate} 无工作日志，跳过日报生成与汇报`,
+      message,
       report: null,
     };
   }
@@ -935,11 +1041,34 @@ export async function runDailyReport(
       usedLlm: report.usedLlm,
       pushed: false,
     });
+    const message = `已生成 ${targetDate} 日报（未推送）`;
+    safeRecordActivityLog(db, {
+      category: 'daily_report',
+      action: 'daily_report_run',
+      triggerSource,
+      status: 'success',
+      targetDate,
+      summary: message,
+      durationMs: Date.now() - startedAt,
+      details: {
+        itemCount: report.itemCount,
+        usedLlm: report.usedLlm,
+        notifyRequested: false,
+        sent: false,
+        ...(windowLabel ? { windowLabel } : {}),
+        ...(options.scheduledTriggerHHMM ? { scheduledTriggerHHMM: options.scheduledTriggerHHMM } : {}),
+        ...(report.usage ? { tokenUsage: report.usage } : {}),
+        scanRawCount: scanRes?.rawCount ?? 0,
+        scanNewRawInserted: scanRes?.newRawInserted ?? 0,
+        analyzedBlocksCount,
+        analyzedInsertedCount,
+      },
+    });
     return {
       date: targetDate,
       hasWorklog: true,
       sent: false,
-      message: `已生成 ${targetDate} 日报（未推送）`,
+      message,
       report,
     };
   }
@@ -956,6 +1085,30 @@ export async function runDailyReport(
     itemCount: report.itemCount,
     usedLlm: report.usedLlm,
     pushed: pushRes.sent,
+  });
+
+  safeRecordActivityLog(db, {
+    category: 'daily_report',
+    action: 'daily_report_run',
+    triggerSource,
+    status: 'success',
+    targetDate,
+    summary: `已生成 ${targetDate} 日报（${report.itemCount} 项，${pushRes.sent ? '飞书已推送' : `未推送：${pushRes.message}`}）`,
+    durationMs: Date.now() - startedAt,
+    details: {
+      itemCount: report.itemCount,
+      usedLlm: report.usedLlm,
+      notifyRequested: true,
+      sent: pushRes.sent,
+      pushMessage: pushRes.message,
+      ...(windowLabel ? { windowLabel } : {}),
+      ...(options.scheduledTriggerHHMM ? { scheduledTriggerHHMM: options.scheduledTriggerHHMM } : {}),
+      ...(report.usage ? { tokenUsage: report.usage } : {}),
+      scanRawCount: scanRes?.rawCount ?? 0,
+      scanNewRawInserted: scanRes?.newRawInserted ?? 0,
+      analyzedBlocksCount,
+      analyzedInsertedCount,
+    },
   });
 
   return {

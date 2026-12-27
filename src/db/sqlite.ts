@@ -17,6 +17,7 @@ import {
 } from '../services/analytics.js';
 import {
   WEEKLY_STEP_DEFS,
+  getWeekBoundsFromWeekKey,
   resolveAutoStepStatus,
   type ReviewFinalOutputType,
   type ReviewStatus,
@@ -32,6 +33,17 @@ import type {
   TechSkillNode,
   TechSkillPeriodStat,
 } from '../services/tech-profile-rules.js';
+import {
+  createEmptyCategoryCounts,
+  resolveLogDateAndWeek,
+  type ActivityLogCategory,
+  type ActivityLogRecord,
+  type ActivityLogStatus,
+  type ActivityLogTrigger,
+  type ActivityLogWeekSummary,
+  type AvailableLogWeek,
+  type NewActivityLogInput,
+} from '../services/activity-logs.js';
 
 export type PeriodicReportType = 'week' | 'month';
 
@@ -432,6 +444,26 @@ export class WorklogDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_tech_skill_period_key
         ON tech_skill_period_stats(period_key DESC);
+
+      CREATE TABLE IF NOT EXISTS activity_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        category TEXT NOT NULL,
+        action TEXT NOT NULL,
+        trigger_source TEXT NOT NULL DEFAULT 'manual',
+        status TEXT NOT NULL DEFAULT 'success',
+        target_date TEXT,
+        summary TEXT NOT NULL,
+        details_json TEXT NOT NULL DEFAULT '{}',
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        local_date TEXT NOT NULL,
+        week_key TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_activity_logs_week
+        ON activity_logs(week_key DESC, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_activity_logs_cat_week
+        ON activity_logs(category, week_key DESC, created_at DESC);
     `);
 
     // Safe migrations for existing databases
@@ -2122,5 +2154,208 @@ export class WorklogDatabase {
     } catch {
       return null;
     }
+  }
+
+  private mapActivityLogRow(row: {
+    id: number;
+    category: string;
+    action: string;
+    trigger_source: string;
+    status: string;
+    target_date: string | null;
+    summary: string;
+    details_json: string;
+    duration_ms: number;
+    local_date: string;
+    week_key: string;
+    created_at: number;
+  }): ActivityLogRecord {
+    let details: Record<string, unknown> = {};
+    if (row.details_json) {
+      try {
+        const parsed = JSON.parse(row.details_json);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          details = parsed as Record<string, unknown>;
+        }
+      } catch {
+        details = {};
+      }
+    }
+    return {
+      id: Number(row.id),
+      category: row.category as ActivityLogCategory,
+      action: row.action,
+      triggerSource: row.trigger_source as ActivityLogTrigger,
+      status: row.status as ActivityLogStatus,
+      targetDate: row.target_date ?? null,
+      summary: row.summary,
+      details,
+      durationMs: Number(row.duration_ms ?? 0),
+      localDate: row.local_date,
+      weekKey: row.week_key,
+      createdAt: Number(row.created_at),
+    };
+  }
+
+  recordActivityLog(input: NewActivityLogInput): ActivityLogRecord {
+    const createdAt =
+      typeof input.createdAt === 'number' && Number.isFinite(input.createdAt)
+        ? Math.round(input.createdAt)
+        : Date.now();
+    const durationMs = Math.max(0, Math.round(input.durationMs ?? 0));
+    const triggerSource: ActivityLogTrigger = input.triggerSource ?? 'manual';
+    const { localDate, weekKey } = resolveLogDateAndWeek(createdAt);
+    const detailsJson = JSON.stringify(input.details ?? {});
+
+    const res = this.db
+      .prepare(
+        `INSERT INTO activity_logs (
+          category, action, trigger_source, status, target_date,
+          summary, details_json, duration_ms, local_date, week_key, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.category,
+        input.action,
+        triggerSource,
+        input.status,
+        input.targetDate ?? null,
+        input.summary,
+        detailsJson,
+        durationMs,
+        localDate,
+        weekKey,
+        createdAt,
+      );
+
+    return {
+      id: Number(res.lastInsertRowid),
+      category: input.category,
+      action: input.action,
+      triggerSource,
+      status: input.status,
+      targetDate: input.targetDate ?? null,
+      summary: input.summary,
+      details: input.details ?? {},
+      durationMs,
+      localDate,
+      weekKey,
+      createdAt,
+    };
+  }
+
+  listActivityLogsByWeek(
+    weekKey: string,
+    options: {
+      category?: ActivityLogCategory;
+      status?: ActivityLogStatus;
+      limit?: number;
+    } = {},
+  ): {
+    items: ActivityLogRecord[];
+    summary: ActivityLogWeekSummary;
+    totalMatched: number;
+  } {
+    const clampedLimit = Math.min(2000, Math.max(1, Math.round(options.limit ?? 1000)));
+    const summary: ActivityLogWeekSummary = {
+      total: 0,
+      success: 0,
+      skipped: 0,
+      failed: 0,
+      byCategory: createEmptyCategoryCounts(),
+    };
+
+    const aggRows = this.db
+      .prepare(
+        `SELECT category, status, COUNT(*) AS cnt
+         FROM activity_logs
+         WHERE week_key = ?
+         GROUP BY category, status`,
+      )
+      .all(weekKey) as Array<{ category: string; status: string; cnt: number }>;
+
+    for (const r of aggRows) {
+      const cnt = Number(r.cnt ?? 0);
+      summary.total += cnt;
+      if (r.status === 'success') summary.success += cnt;
+      else if (r.status === 'skipped') summary.skipped += cnt;
+      else if (r.status === 'failed') summary.failed += cnt;
+      if (r.category in summary.byCategory) {
+        summary.byCategory[r.category as ActivityLogCategory] += cnt;
+      }
+    }
+
+    const clauses = ['week_key = ?'];
+    const params: Array<string | number> = [weekKey];
+    if (options.category) {
+      clauses.push('category = ?');
+      params.push(options.category);
+    }
+    if (options.status) {
+      clauses.push('status = ?');
+      params.push(options.status);
+    }
+    const whereSql = clauses.join(' AND ');
+
+    const countRow = this.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM activity_logs WHERE ${whereSql}`)
+      .get(...params) as { cnt: number } | undefined;
+    const totalMatched = Number(countRow?.cnt ?? 0);
+
+    const rows = this.db
+      .prepare(
+        `SELECT id, category, action, trigger_source, status, target_date,
+                summary, details_json, duration_ms, local_date, week_key, created_at
+         FROM activity_logs
+         WHERE ${whereSql}
+         ORDER BY created_at DESC, id DESC
+         LIMIT ?`,
+      )
+      .all(...params, clampedLimit) as Array<
+      Parameters<WorklogDatabase['mapActivityLogRow']>[0]
+    >;
+
+    return {
+      items: rows.map((row) => this.mapActivityLogRow(row)),
+      summary,
+      totalMatched,
+    };
+  }
+
+  listAvailableActivityLogWeeks(limit = 52): AvailableLogWeek[] {
+    const clampedLimit = Math.min(200, Math.max(1, Math.round(limit)));
+    const rows = this.db
+      .prepare(
+        `SELECT
+           week_key,
+           COUNT(*) AS total,
+           SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
+         FROM activity_logs
+         GROUP BY week_key
+         ORDER BY week_key DESC
+         LIMIT ?`,
+      )
+      .all(clampedLimit) as Array<{
+      week_key: string;
+      total: number;
+      failed: number;
+    }>;
+
+    const weeks: AvailableLogWeek[] = [];
+    for (const r of rows) {
+      try {
+        const bounds = getWeekBoundsFromWeekKey(r.week_key);
+        weeks.push({
+          weekKey: bounds.weekKey,
+          weekStart: bounds.weekStart,
+          weekEnd: bounds.weekEnd,
+          total: Number(r.total ?? 0),
+          failed: Number(r.failed ?? 0),
+        });
+      } catch {
+        // Ignore malformed legacy week keys
+      }
+    }
+    return weeks;
   }
 }
