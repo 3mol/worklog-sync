@@ -10,7 +10,10 @@ import {
 } from '../services/pipeline.js';
 import { sendFeishuReviewReminder } from '../integrations/feishu-bot.js';
 import { WEEKLY_STEP_DEFS, getCurrentWeekContext } from '../services/weekly-review.js';
-import { parseDailyReportCronList } from '../services/daily-report-window.js';
+import {
+  parseDailyReportCronList,
+  resolveCronTriggerHHMM,
+} from '../services/daily-report-window.js';
 
 let scanTask: ScheduledTask | null = null;
 let dailyTasks: ScheduledTask[] = [];
@@ -91,8 +94,7 @@ export function reloadCronScheduler(db: WorklogDatabase): void {
       console.log(`[cron] 已启动每日日报汇报任务 (${expr})`);
       const task = cron.schedule(expr, async () => {
         try {
-          const now = new Date();
-          const triggerHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+          const triggerHHMM = resolveCronTriggerHHMM(expr, new Date());
           console.log(`[cron] 触发定时日报 (${expr} @ ${triggerHHMM})：开始扫描、分析与汇报...`);
           const result = await runDailyReport(db, {
             notify: true,

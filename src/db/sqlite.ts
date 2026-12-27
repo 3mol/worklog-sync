@@ -834,16 +834,23 @@ export class WorklogDatabase {
   ): boolean {
     const statusClause = options.excludeDraft ? "AND t.status != 'draft'" : '';
     const stmt = this.db.prepare(`
-      SELECT 1 FROM timeline_items t
-      WHERE t.date = ? AND t.project = ? AND t.start_time <= ? AND t.end_time >= ?
+      SELECT t.project, t.touched_projects FROM timeline_items t
+      WHERE t.date = ? AND t.start_time <= ? AND t.end_time >= ?
         ${statusClause}
         AND (
           t.version = (SELECT MAX(t2.version) FROM timeline_items t2 WHERE t2.date = t.date)
           OR t.status = 'reported'
         )
-      LIMIT 1
     `);
-    return Boolean(stmt.get(date, project, startTime, endTime));
+    const rows = stmt.all(date, startTime, endTime) as Array<{
+      project: string;
+      touched_projects: string | null;
+    }>;
+    return rows.some(
+      (row) =>
+        row.project === project ||
+        parseTouchedProjects(row.touched_projects, row.project).includes(project),
+    );
   }
 
   markItemsReported(records: Array<{ id: number; feishuRecordId: string | null }>): void {
