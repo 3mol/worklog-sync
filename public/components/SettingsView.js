@@ -2,6 +2,7 @@ import { html } from 'htm/preact';
 import { useEffect, useState } from 'preact/hooks';
 import { BitableCreateModal } from './BitableCreateModal.js';
 import { BitableGrantModal } from './BitableGrantModal.js';
+import { LogsPanel } from './LogsPanel.js';
 import { IconClose, IconExternalLink, IconPlus, IconRotate } from '../utils/icons.js';
 import {
   classifyWhitelistRule,
@@ -16,6 +17,7 @@ const SECTIONS = [
   { id: 'feishu', label: '飞书集成' },
   { id: 'cron', label: '定时任务' },
   { id: 'tokens', label: 'Token 消耗' },
+  { id: 'logs', label: '运行日志' },
 ];
 
 const OPERATION_LABELS = {
@@ -1373,6 +1375,7 @@ export function SettingsView({
                   `}
             </div>
           `}
+          ${section === 'logs' && html`<${LogsPanel} />`}
         </div>
 
         <div class="settings-footer">

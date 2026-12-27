@@ -70,6 +70,13 @@ import {
   getTechProfileOverview,
   refreshTechProfile,
 } from './services/tech-profile.js';
+import {
+  ActivityLogValidationError,
+  isValidActivityLogCategory,
+  isValidActivityLogStatus,
+  resolveActivityLogWeekPagination,
+  safeRecordActivityLog,
+} from './services/activity-logs.js';
 
 const db = new WorklogDatabase(config.dbPath);
 const app = new Hono();
@@ -161,6 +168,42 @@ app.get('/api/token-usage', (c) => {
   return c.json(db.getTokenUsageStats(days, limit));
 });
 
+app.get('/api/logs', (c) => {
+  try {
+    const weekParam = c.req.query('week') || undefined;
+    const categoryParam = c.req.query('category')?.trim() || undefined;
+    const statusParam = c.req.query('status')?.trim() || undefined;
+
+    const weekInfo = resolveActivityLogWeekPagination(weekParam);
+    if (categoryParam && !isValidActivityLogCategory(categoryParam)) {
+      return c.json({ error: `无效的 category 参数: "${categoryParam}"` }, 400);
+    }
+    if (statusParam && !isValidActivityLogStatus(statusParam)) {
+      return c.json({ error: `无效的 status 参数: "${statusParam}"` }, 400);
+    }
+
+    const { items, summary, totalMatched } = db.listActivityLogsByWeek(weekInfo.weekKey, {
+      category: categoryParam && isValidActivityLogCategory(categoryParam) ? categoryParam : undefined,
+      status: statusParam && isValidActivityLogStatus(statusParam) ? statusParam : undefined,
+    });
+    const availableWeeks = db.listAvailableActivityLogWeeks(52);
+
+    return c.json({
+      ...weekInfo,
+      summary,
+      items,
+      totalMatched,
+      availableWeeks,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (err instanceof ActivityLogValidationError) {
+      return c.json({ error: msg }, 400);
+    }
+    return c.json({ error: msg }, 500);
+  }
+});
+
 app.get('/api/raw', (c) => {
   const startDate = c.req.query('startDate') || undefined;
   const endDate = c.req.query('endDate') || undefined;
@@ -178,6 +221,8 @@ app.get('/api/status', (c) => {
 });
 
 app.post('/api/scan', async (c) => {
+  const startedAt = Date.now();
+  let rangeLabel: string | undefined;
   try {
     const body = (await c.req.json().catch(() => ({}))) as {
       startDate?: string;
@@ -186,12 +231,38 @@ app.post('/api/scan', async (c) => {
       lookbackHours?: number;
       lookbackDays?: number;
     };
+    rangeLabel =
+      body.startDate || body.endDate
+        ? `${body.startDate || body.endDate} ~ ${body.endDate || body.startDate}`
+        : undefined;
     const scanRes = await runScanOnly(db, {
       startDate: body.startDate,
       endDate: body.endDate,
       force: Boolean(body.force),
       lookbackHours: body.lookbackHours,
       lookbackDays: body.lookbackDays,
+    });
+
+    safeRecordActivityLog(db, {
+      category: 'scan',
+      action: body.force ? 'scan_force' : 'scan_only',
+      triggerSource: 'manual',
+      status:
+        scanRes.newRawInserted > 0 || scanRes.rawCount > 0 ? 'success' : 'skipped',
+      targetDate: rangeLabel ?? (scanRes.datesFound.length === 1 ? scanRes.datesFound[0] : null),
+      summary: `手动扫描完成：提取 ${scanRes.rawCount} 条，新增入库 ${scanRes.newRawInserted} 条，待分析 ${scanRes.pendingBlocks.length} 块`,
+      durationMs: Date.now() - startedAt,
+      details: {
+        rawCount: scanRes.rawCount,
+        newRawInserted: scanRes.newRawInserted,
+        deletedRawCount: scanRes.deletedRawCount,
+        totalBlockCount: scanRes.totalBlockCount,
+        skippedBlockCount: scanRes.skippedBlockCount,
+        pendingCount: scanRes.pendingBlocks.length,
+        datesFound: scanRes.datesFound,
+        bySource: scanRes.bySource,
+        force: Boolean(body.force),
+      },
     });
 
     return c.json({
@@ -206,6 +277,16 @@ app.post('/api/scan', async (c) => {
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    safeRecordActivityLog(db, {
+      category: 'scan',
+      action: 'scan_only',
+      triggerSource: 'manual',
+      status: 'failed',
+      targetDate: rangeLabel ?? null,
+      summary: `手动扫描失败: ${msg}`,
+      durationMs: Date.now() - startedAt,
+      details: { error: msg },
+    });
     if (err instanceof RangeValidationError) {
       return c.json({ error: msg }, 400);
     }
@@ -237,12 +318,14 @@ app.post('/api/analyze', async (c) => {
     const isForce = Boolean(body.force);
     let pendingBlocks;
 
+    let analyzeRangeLabel: string | undefined;
     // Non-destructive re-analysis: never delete existing draft items up front.
     // Instead, include draft-covered blocks and write a new version per day upon completion.
     if (body.startDate || body.endDate) {
       const start = body.startDate || body.endDate!;
       const end = body.endDate || body.startDate!;
       parseLocalDateBounds(start, end);
+      analyzeRangeLabel = start === end ? start : `${start} ~ ${end}`;
       pendingBlocks = getPendingBlocksFromDb(db, {
         startDate: start,
         endDate: end,
@@ -253,20 +336,24 @@ app.post('/api/analyze', async (c) => {
       const targetDate = body.date || todayStr;
 
       if (body.range === '7d') {
+        analyzeRangeLabel = '近 7 天';
         pendingBlocks = getPendingBlocksFromDb(db, {
           lookbackDays: 7,
           ignoreDraftCoverage: isForce,
         });
       } else if (body.range === '30d') {
+        analyzeRangeLabel = '近 30 天';
         pendingBlocks = getPendingBlocksFromDb(db, {
           lookbackDays: 30,
           ignoreDraftCoverage: isForce,
         });
       } else if (body.range === 'all') {
+        analyzeRangeLabel = '全部';
         pendingBlocks = getPendingBlocksFromDb(db, {
           ignoreDraftCoverage: isForce,
         });
       } else {
+        analyzeRangeLabel = targetDate;
         pendingBlocks = getPendingBlocksFromDb(db, {
           date: targetDate,
           ignoreDraftCoverage: isForce,
@@ -286,6 +373,8 @@ app.post('/api/analyze', async (c) => {
       notifyBot: body.notifyBot ?? false,
       createNewVersion: isForce,
       concurrency: body.concurrency,
+      triggerSource: 'manual',
+      rangeLabel: analyzeRangeLabel,
     });
     return c.json({
       ...job,
@@ -338,6 +427,7 @@ app.post('/api/report', async (c) => {
     return c.json({ error: '正在上报中，请稍候片刻再试', alreadyReporting: true }, 409);
   }
   bitableReportInFlight = true;
+  const startedAt = Date.now();
   try {
     const body = (await c.req.json().catch(() => ({}))) as { ids?: number[] };
     const ids = Array.isArray(body.ids) ? body.ids.filter((n) => Number.isInteger(n)) : [];
@@ -361,19 +451,46 @@ app.post('/api/report', async (c) => {
 
     if (items.length === 0) {
       if (alreadyReportedCount > 0 && skippedCount === 0) {
+        const message = `所选 ${alreadyReportedCount} 条记录已上报过，无需重复上报`;
+        safeRecordActivityLog(db, {
+          category: 'bitable_report',
+          action: 'bitable_report',
+          triggerSource: 'manual',
+          status: 'skipped',
+          summary: message,
+          durationMs: Date.now() - startedAt,
+          details: {
+            requestedCount: ids.length,
+            alreadyReportedCount,
+            skippedCount,
+          },
+        });
         return c.json({
           reportedCount: 0,
           deduplicatedCount: 0,
           alreadyReportedCount,
           skippedCount: 0,
           records: [],
-          message: `所选 ${alreadyReportedCount} 条记录已上报过，无需重复上报`,
+          message,
         });
       }
       const msg =
         reportWhitelist.length > 0
           ? '没有可上报的待确认记录（已按上报白名单与排除列表过滤）'
           : '没有可上报的待确认记录（已排除过滤项目）';
+      safeRecordActivityLog(db, {
+        category: 'bitable_report',
+        action: 'bitable_report',
+        triggerSource: 'manual',
+        status: 'skipped',
+        summary: msg,
+        durationMs: Date.now() - startedAt,
+        details: {
+          requestedCount: ids.length,
+          alreadyReportedCount,
+          skippedCount,
+        },
+      });
       return c.json({ error: msg }, 400);
     }
 
@@ -386,6 +503,27 @@ app.post('/api/report', async (c) => {
     });
 
     db.markItemsReported(res.records);
+    const projects = [...new Set(items.map((i) => i.project))];
+    const dates = [...new Set(items.map((i) => i.date))].sort();
+    const targetDate =
+      dates.length === 1 ? dates[0] : dates.length > 1 ? `${dates[0]} ~ ${dates[dates.length - 1]}` : null;
+    safeRecordActivityLog(db, {
+      category: 'bitable_report',
+      action: 'bitable_report',
+      triggerSource: 'manual',
+      status: 'success',
+      targetDate,
+      summary: `上报飞书多维表格成功：新增 ${res.reportedCount} 条${res.deduplicatedCount > 0 ? `，去重 ${res.deduplicatedCount} 条` : ''}`,
+      durationMs: Date.now() - startedAt,
+      details: {
+        reportedCount: res.reportedCount,
+        deduplicatedCount: res.deduplicatedCount,
+        alreadyReportedCount,
+        skippedCount,
+        projects,
+        dates,
+      },
+    });
     return c.json({
       reportedCount: res.reportedCount,
       deduplicatedCount: res.deduplicatedCount,
@@ -395,6 +533,15 @@ app.post('/api/report', async (c) => {
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    safeRecordActivityLog(db, {
+      category: 'bitable_report',
+      action: 'bitable_report',
+      triggerSource: 'manual',
+      status: 'failed',
+      summary: `上报飞书多维表格失败: ${msg}`,
+      durationMs: Date.now() - startedAt,
+      details: { error: msg },
+    });
     return c.json({ error: msg }, 500);
   } finally {
     bitableReportInFlight = false;
@@ -402,8 +549,11 @@ app.post('/api/report', async (c) => {
 });
 
 app.post('/api/notify', async (c) => {
+  const startedAt = Date.now();
+  let targetDate: string | null = null;
   try {
     const body = (await c.req.json().catch(() => ({}))) as { date?: string };
+    targetDate = body.date || null;
     const excludeSet = new Set(db.getExcludeProjects());
     const items = db
       .listTimelineItems(body.date || undefined)
@@ -415,9 +565,35 @@ app.post('/api/notify', async (c) => {
       webhookSecret: cfg.feishuWebhookSecret,
       webUiUrl: cfg.webUiUrl,
     });
+    safeRecordActivityLog(db, {
+      category: 'bot_notify',
+      action: 'bot_reminder',
+      triggerSource: 'manual',
+      status: res.sent ? 'success' : 'skipped',
+      targetDate,
+      summary: res.sent
+        ? `已推送飞书待确认提醒（${items.length} 条）`
+        : `未推送飞书提醒：${res.message}`,
+      durationMs: Date.now() - startedAt,
+      details: {
+        itemCount: items.length,
+        sent: res.sent,
+        pushMessage: res.message,
+      },
+    });
     return c.json(res);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    safeRecordActivityLog(db, {
+      category: 'bot_notify',
+      action: 'bot_reminder',
+      triggerSource: 'manual',
+      status: 'failed',
+      targetDate,
+      summary: `推送飞书提醒失败: ${msg}`,
+      durationMs: Date.now() - startedAt,
+      details: { error: msg },
+    });
     return c.json({ error: msg }, 500);
   }
 });
@@ -620,9 +796,11 @@ app.post('/api/daily-report', async (c) => {
 });
 
 app.post('/api/daily-report/push', async (c) => {
+  const startedAt = Date.now();
+  let date = getTodayLocalDate();
   try {
     const body = (await c.req.json().catch(() => ({}))) as { date?: string };
-    const date = (typeof body.date === 'string' ? body.date.trim() : '') || getTodayLocalDate();
+    date = (typeof body.date === 'string' ? body.date.trim() : '') || getTodayLocalDate();
     const existing = db.getDailyReport(date);
     if (!existing || !existing.markdown) {
       return c.json({ error: `${date} 尚未生成日报，请先生成后再推送` }, 404);
@@ -653,6 +831,24 @@ app.post('/api/daily-report/push', async (c) => {
       });
     }
 
+    safeRecordActivityLog(db, {
+      category: 'daily_report',
+      action: 'daily_report_push',
+      triggerSource: 'manual',
+      status: pushRes.sent ? 'success' : 'failed',
+      targetDate: existing.date,
+      summary: pushRes.sent
+        ? `已手动推送 ${existing.date} 日报至飞书（${existing.itemCount} 项）`
+        : `推送 ${existing.date} 日报失败：${pushRes.message}`,
+      durationMs: Date.now() - startedAt,
+      details: {
+        itemCount: existing.itemCount,
+        usedLlm: existing.usedLlm,
+        sent: pushRes.sent,
+        pushMessage: pushRes.message,
+      },
+    });
+
     return c.json({
       date: existing.date,
       sent: pushRes.sent,
@@ -661,6 +857,16 @@ app.post('/api/daily-report/push', async (c) => {
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    safeRecordActivityLog(db, {
+      category: 'daily_report',
+      action: 'daily_report_push',
+      triggerSource: 'manual',
+      status: 'failed',
+      targetDate: date,
+      summary: `推送 ${date} 日报异常: ${msg}`,
+      durationMs: Date.now() - startedAt,
+      details: { error: msg },
+    });
     return c.json({ error: msg }, 500);
   }
 });
@@ -992,6 +1198,7 @@ app.post('/api/reviews/:weekKey/steps/:weekday/assist', async (c) => {
 });
 
 app.post('/api/reviews/remind', async (c) => {
+  const startedAt = Date.now();
   try {
     const body = (await c.req.json().catch(() => ({}))) as { forceWeekend?: boolean };
     const ctx = getCurrentWeekContext();
@@ -1021,9 +1228,36 @@ app.post('/api/reviews/remind', async (c) => {
         webUiUrl: cfg.webUiUrl,
       },
     );
+    safeRecordActivityLog(db, {
+      category: 'bot_notify',
+      action: 'review_reminder',
+      triggerSource: 'manual',
+      status: res.sent ? 'success' : 'skipped',
+      targetDate: ctx.weekKey,
+      summary: res.sent
+        ? `已手动推送${stepDef.dayLabel}复盘提醒（${stepDef.title}）`
+        : `未推送复盘提醒：${res.message}`,
+      durationMs: Date.now() - startedAt,
+      details: {
+        weekKey: ctx.weekKey,
+        dayLabel: stepDef.dayLabel,
+        stepTitle: stepDef.title,
+        sent: res.sent,
+        pushMessage: res.message,
+      },
+    });
     return c.json(res);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    safeRecordActivityLog(db, {
+      category: 'bot_notify',
+      action: 'review_reminder',
+      triggerSource: 'manual',
+      status: 'failed',
+      summary: `手动推送复盘提醒失败: ${msg}`,
+      durationMs: Date.now() - startedAt,
+      details: { error: msg },
+    });
     return c.json({ error: msg }, 500);
   }
 });
@@ -1202,6 +1436,7 @@ app.patch('/api/periodic-reports/:type/:periodKey', async (c) => {
 });
 
 app.post('/api/periodic-reports/:type/:periodKey/push', async (c) => {
+  const startedAt = Date.now();
   const periodType = parsePeriodTypeParam(c.req.param('type'));
   if (!periodType) {
     return c.json({ error: 'type 必须为 week 或 month' }, 400);
@@ -1219,6 +1454,10 @@ app.post('/api/periodic-reports/:type/:periodKey/push', async (c) => {
     return c.json({ error: '尚未生成对应周期报告，请先生成后再推送' }, 404);
   }
 
+  const category = periodType === 'week' ? 'weekly_report' : 'monthly_report';
+  const action = periodType === 'week' ? 'weekly_report_push' : 'monthly_report_push';
+  const label = periodType === 'week' ? '周报' : '月报';
+
   try {
     const cfg = getRuntimeConfig(db);
     const pushRes = await sendFeishuPeriodicReport(existing, {
@@ -1231,6 +1470,24 @@ app.post('/api/periodic-reports/:type/:periodKey/push', async (c) => {
       ? db.patchPeriodicReport(periodType, periodKey, { pushed: true }) ?? existing
       : existing;
 
+    safeRecordActivityLog(db, {
+      category,
+      action,
+      triggerSource: 'manual',
+      status: pushRes.sent ? 'success' : 'failed',
+      targetDate: periodKey,
+      summary: pushRes.sent
+        ? `已手动推送 ${periodKey} ${label}至飞书（${existing.itemCount} 项）`
+        : `推送 ${periodKey} ${label}失败：${pushRes.message}`,
+      durationMs: Date.now() - startedAt,
+      details: {
+        itemCount: existing.itemCount,
+        highlightsCount: existing.highlights.length,
+        sent: pushRes.sent,
+        pushMessage: pushRes.message,
+      },
+    });
+
     return c.json({
       periodType,
       periodKey,
@@ -1240,6 +1497,16 @@ app.post('/api/periodic-reports/:type/:periodKey/push', async (c) => {
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    safeRecordActivityLog(db, {
+      category,
+      action,
+      triggerSource: 'manual',
+      status: 'failed',
+      targetDate: periodKey,
+      summary: `推送 ${periodKey} ${label}异常: ${msg}`,
+      durationMs: Date.now() - startedAt,
+      details: { error: msg },
+    });
     return c.json({ error: msg }, 500);
   }
 });
