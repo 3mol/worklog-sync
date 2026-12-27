@@ -2,10 +2,13 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   getOffsetLocalDate,
+  isRawRecordInTimeWindow,
   isRecordCoveredByTimeline,
   parseDailyReportCronList,
   parseDailyReportCronTimes,
   parseDailyReportCutoffHHMM,
+  resolveCronTriggerHHMM,
+  resolveDailyReportRawWindow,
   resolveScheduledReportWindow,
   selectRolling24hReportItems,
   selectScheduledReportItems,
@@ -171,5 +174,154 @@ describe('daily-report-window', () => {
     // When overnight has no new work, morning slot returns empty (no Feishu push)
     const emptyMorning = selectScheduledReportItems([yesterday[0]], [], morningWin);
     assert.equal(emptyMorning.items.length, 0);
+
+    // Full today array (including post-09:00 item) must still exclude 10:00 from 09:00 slot
+    const fullMorningRes = selectScheduledReportItems(yesterday, today, morningWin);
+    assert.deepEqual(
+      fullMorningRes.items.map((i) => i.title),
+      ['y-night', 't-early'],
+    );
+  });
+
+  it('resolves cron trigger HH:mm without minute-drift miscalculation', () => {
+    const at = (h: number, m: number) => new Date(2026, 11, 27, h, m, 5);
+
+    // Single slot eliminates minute drift
+    assert.equal(resolveCronTriggerHHMM('0 9 * * *', at(9, 0)), '09:00');
+    assert.equal(resolveCronTriggerHHMM('0 9 * * *', at(9, 1)), '09:00');
+    assert.equal(resolveCronTriggerHHMM('0 9 * * *', at(9, 15)), '09:00');
+
+    // Multi-hour cron maps to nearest slot
+    assert.equal(resolveCronTriggerHHMM('0 9,18 * * *', at(9, 2)), '09:00');
+    assert.equal(resolveCronTriggerHHMM('0 9,18 * * *', at(18, 3)), '18:00');
+
+    // Midnight wrap
+    assert.equal(resolveCronTriggerHHMM('0 9,23 * * *', at(0, 1)), '23:00');
+
+    // Dynamic cron falls back to actual HH:mm
+    assert.equal(resolveCronTriggerHHMM('*/30 * * * *', at(9, 31)), '09:31');
+  });
+
+  it('resolves and filters raw activity time windows accurately', () => {
+    const multiCron = '0 9 * * *; 30 18 * * *';
+    const morningWin = resolveScheduledReportWindow(multiCron, '09:00');
+    const morningRawWin = resolveDailyReportRawWindow(
+      '2026-12-27',
+      '2026-12-26',
+      '18:30',
+      morningWin,
+    );
+    assert.equal(
+      isRawRecordInTimeWindow({ date: '2026-12-26', time: '16:00:00' }, morningRawWin),
+      false,
+    );
+    assert.equal(
+      isRawRecordInTimeWindow({ date: '2026-12-26', time: '18:30:59' }, morningRawWin),
+      false,
+    );
+    assert.equal(
+      isRawRecordInTimeWindow({ date: '2026-12-26', time: '18:31:00' }, morningRawWin),
+      true,
+    );
+    assert.equal(
+      isRawRecordInTimeWindow({ date: '2026-12-26', time: '22:00:00' }, morningRawWin),
+      true,
+    );
+    assert.equal(
+      isRawRecordInTimeWindow({ date: '2026-12-27', time: '08:30:00' }, morningRawWin),
+      true,
+    );
+    assert.equal(
+      isRawRecordInTimeWindow({ date: '2026-12-27', time: '09:00:59' }, morningRawWin),
+      true,
+    );
+    assert.equal(
+      isRawRecordInTimeWindow({ date: '2026-12-27', time: '09:01:00' }, morningRawWin),
+      false,
+    );
+    assert.equal(
+      isRawRecordInTimeWindow({ date: '2026-12-27', time: '10:00:00' }, morningRawWin),
+      false,
+    );
+
+    const eveningWin = resolveScheduledReportWindow(multiCron, '18:30');
+    const eveningRawWin = resolveDailyReportRawWindow(
+      '2026-12-27',
+      '2026-12-26',
+      '18:30',
+      eveningWin,
+    );
+    assert.equal(
+      isRawRecordInTimeWindow({ date: '2026-12-26', time: '22:00:00' }, eveningRawWin),
+      false,
+    );
+    assert.equal(
+      isRawRecordInTimeWindow({ date: '2026-12-27', time: '09:00:59' }, eveningRawWin),
+      false,
+    );
+    assert.equal(
+      isRawRecordInTimeWindow({ date: '2026-12-27', time: '09:01:00' }, eveningRawWin),
+      true,
+    );
+    assert.equal(
+      isRawRecordInTimeWindow({ date: '2026-12-27', time: '18:30:59' }, eveningRawWin),
+      true,
+    );
+    assert.equal(
+      isRawRecordInTimeWindow({ date: '2026-12-27', time: '18:31:00' }, eveningRawWin),
+      false,
+    );
+
+    const manualRawWin = resolveDailyReportRawWindow(
+      '2026-12-27',
+      '2026-12-26',
+      '18:30',
+      null,
+    );
+    assert.equal(
+      isRawRecordInTimeWindow({ date: '2026-12-26', time: '18:30:59' }, manualRawWin),
+      false,
+    );
+    assert.equal(
+      isRawRecordInTimeWindow({ date: '2026-12-26', time: '18:31:00' }, manualRawWin),
+      true,
+    );
+    assert.equal(
+      isRawRecordInTimeWindow({ date: '2026-12-27', time: '23:59:59' }, manualRawWin),
+      true,
+    );
+  });
+
+  it('matches cross-project touchedProjects in timeline coverage check', () => {
+    const existing = [
+      {
+        date: '2026-12-26',
+        project: 'proj-b',
+        touchedProjects: ['proj-b', 'proj-a'],
+        startTime: '15:50',
+        endTime: '16:20',
+      },
+    ];
+    assert.equal(
+      isRecordCoveredByTimeline(
+        { date: '2026-12-26', project: 'proj-a', time: '16:00:00' },
+        existing,
+      ),
+      true,
+    );
+    assert.equal(
+      isRecordCoveredByTimeline(
+        { date: '2026-12-26', project: 'proj-c', time: '16:00:00' },
+        existing,
+      ),
+      false,
+    );
+    assert.equal(
+      isRecordCoveredByTimeline(
+        { date: '2026-12-26', project: 'proj-a', time: '16:25:00' },
+        existing,
+      ),
+      false,
+    );
   });
 });

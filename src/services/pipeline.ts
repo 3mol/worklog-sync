@@ -32,8 +32,10 @@ import {
 } from './concurrency.js';
 import {
   getOffsetLocalDate,
+  isRawRecordInTimeWindow,
   isRecordCoveredByTimeline,
   parseDailyReportCutoffHHMM,
+  resolveDailyReportRawWindow,
   resolveScheduledReportWindow,
   selectRolling24hReportItems,
   selectScheduledReportItems,
@@ -41,8 +43,10 @@ import {
 
 export {
   getOffsetLocalDate,
+  isRawRecordInTimeWindow,
   isRecordCoveredByTimeline,
   parseDailyReportCutoffHHMM,
+  resolveDailyReportRawWindow,
   selectRolling24hReportItems,
 };
 
@@ -581,18 +585,26 @@ export function getPendingBlocksFromDb(
     lookbackDays?: number;
     startDate?: string;
     endDate?: string;
+    startAfterHHMM?: string;
+    endAtOrBeforeHHMM?: string;
     ignoreDraftCoverage?: boolean;
   } = {},
 ): ActivityBlock[] {
   const cfg = getRuntimeConfig(db);
 
   let records: RawActivityRecord[];
+  let effectiveStartDate: string | undefined;
+  let effectiveEndDate: string | undefined;
   if (options.startDate || options.endDate) {
     const start = options.startDate || options.endDate!;
     const end = options.endDate || options.startDate!;
     parseLocalDateBounds(start, end);
+    effectiveStartDate = start;
+    effectiveEndDate = end;
     records = db.listRawActivitiesByDateRange(start, end);
   } else if (options.date) {
+    effectiveStartDate = options.date;
+    effectiveEndDate = options.date;
     records = db.listRawActivities(options.date);
   } else if (typeof options.lookbackDays === 'number' && options.lookbackDays > 0) {
     records = db.listRawActivitiesSince(getStartOfLocalDay(options.lookbackDays));
@@ -600,6 +612,21 @@ export function getPendingBlocksFromDb(
     records = db.listRawActivitiesSince(Date.now() - options.lookbackHours * 3600 * 1000);
   } else {
     records = db.listRawActivitiesSince(0);
+  }
+
+  if (
+    (options.startAfterHHMM || options.endAtOrBeforeHHMM) &&
+    effectiveStartDate &&
+    effectiveEndDate
+  ) {
+    records = records.filter((r) =>
+      isRawRecordInTimeWindow(r, {
+        startDate: effectiveStartDate,
+        endDate: effectiveEndDate,
+        startAfterHHMM: options.startAfterHHMM,
+        endAtOrBeforeHHMM: options.endAtOrBeforeHHMM,
+      }),
+    );
   }
 
   // Filter out individual raw records already covered by existing timeline items
@@ -698,6 +725,14 @@ export async function runDailyReport(
   const isToday = targetDate === todayStr;
   const yesterdayStr = getOffsetLocalDate(targetDate, -1);
   const cutoffHHMM = parseDailyReportCutoffHHMM(cfg.dailyReportCron);
+  const scheduledWin =
+    isToday && options.scheduledTriggerHHMM
+      ? resolveScheduledReportWindow(
+          cfg.dailyReportCron,
+          options.scheduledTriggerHHMM,
+          cutoffHHMM,
+        )
+      : null;
 
   const retryKey = options.scheduledTriggerHHMM
     ? `${targetDate}@${options.scheduledTriggerHHMM}`
@@ -772,7 +807,10 @@ export async function runDailyReport(
   }
 
   const pendingBlocks = isToday
-    ? getPendingBlocksFromDb(db, { startDate: yesterdayStr, endDate: targetDate })
+    ? getPendingBlocksFromDb(
+        db,
+        resolveDailyReportRawWindow(targetDate, yesterdayStr, cutoffHHMM, scheduledWin),
+      )
     : getPendingBlocksFromDb(db, { date: targetDate });
   if (pendingBlocks.length > 0) {
     const distinctDays = new Set(pendingBlocks.map((b) => b.date)).size;
@@ -816,20 +854,15 @@ export async function runDailyReport(
   let reportItems: TimelineItem[];
   let windowLabel: string | undefined;
 
-  if (isToday && options.scheduledTriggerHHMM) {
-    const win = resolveScheduledReportWindow(
-      cfg.dailyReportCron,
-      options.scheduledTriggerHHMM,
-      cutoffHHMM,
-    );
+  if (isToday && scheduledWin) {
     const selected = selectScheduledReportItems(
       db.listTimelineItems(yesterdayStr),
       db.listTimelineItems(targetDate),
-      win,
+      scheduledWin,
     );
     reportItems = selected.items;
-    if (win.isMultiSlot || selected.yesterdayEveningCount > 0) {
-      windowLabel = win.windowLabel;
+    if (scheduledWin.isMultiSlot || selected.yesterdayEveningCount > 0) {
+      windowLabel = scheduledWin.windowLabel;
     }
   } else if (isToday) {
     const rolling = selectRolling24hReportItems(
